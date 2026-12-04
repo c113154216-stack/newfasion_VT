@@ -100,4 +100,29 @@ def fix_neck_depth(design, body, MetaGarment):
         "目標深度 cm": tuple(round(t, 1) for t in targets),
         "實際深度 cm": tuple(round(g, 1) for g in got) if got else None,
         "參數（前, 後）": (round(p_f, 3), round(p_b, 3), "→", round(params[0], 3), round(params[1], 3)),
+        "_targets": tuple(float(t) for t in targets),   # 沒四捨五入的目標（cm），給 set_neck_depth_cm 用
     }
+
+
+def set_neck_depth_cm(design, body, MetaGarment, targets):
+    """就地改 collar.fc_depth／bc_depth，讓版片畫在 body 上時前／後領深剛好是 targets（cm）。回傳量到的 (前, 後)；量不到回傳 None。
+    用途：fix_neck_depth 是在原本的身體上算參數；打版用的身體改過時（例如落肩款肩寬改大、肩斜放平），
+    GarmentCode 的領深公式有肩斜補正，同一個參數畫出來的領深會變（z04 M 前 8.8 → 6.2、後 1.9 → 0.2 cm），要在新身體上重算。"""
+    def probe(pf, pb):
+        d = copy.deepcopy(design)
+        d["collar"]["fc_depth"]["v"], d["collar"]["bc_depth"]["v"] = pf, pb
+        return _depths(d, body, MetaGarment)
+
+    at0, at1 = probe(0.0, 0.0), probe(0.5, 0.5)
+    if not (at0 and at1):
+        return None
+    slopes = [(at1[k] - at0[k]) / 0.5 for k in range(2)]
+    if min(abs(s_) for s_ in slopes) < 1e-6:
+        return None
+    params = [(targets[k] - at0[k]) / slopes[k] for k in range(2)]
+    got = probe(*params)
+    if got:  # 碰到上限不線性時再修一次
+        params = [params[k] + (targets[k] - got[k]) / slopes[k] for k in range(2)]
+        got = probe(*params)
+    design["collar"]["fc_depth"]["v"], design["collar"]["bc_depth"]["v"] = float(params[0]), float(params[1])
+    return got

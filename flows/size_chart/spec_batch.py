@@ -51,7 +51,7 @@ from assets.bodies.body_params import BodyParameters  # noqa: E402
 from assets.garment_programs.meta_garment import MetaGarment  # noqa: E402
 from export_for_physics import prepare_smplx_body  # noqa: E402
 from export_neutral import build, load_design  # noqa: E402
-from neckline import fix_neck_depth  # noqa: E402
+from neckline import fix_neck_depth, set_neck_depth_cm  # noqa: E402
 from export_neutral import RESOLUTION, SEW  # noqa: E402
 from sew import mesh_edges, orient_faces, rest_lengths, sew, unfold  # noqa: E402
 
@@ -175,7 +175,9 @@ def template_for(gid, body):
         design["meta"]["wb"]["v"] = "StraightWB"
         design["_hem_rib"] = dict(HEM_RIB[gid])  # fit2 照胸寬算羅紋一圈多長（GarmentCode 不看這個鍵）
     with contextlib.redirect_stdout(io.StringIO()):
-        fix_neck_depth(design, body, MetaGarment)
+        info = fix_neck_depth(design, body, MetaGarment)
+    if info:  # 領深的目標（cm，原本身體上）：打版身體改過時要在新身體上重算參數（keep_neck_depth）
+        design["_neck_target_cm"] = list(info["_targets"])
     return design
 
 
@@ -242,6 +244,37 @@ def choose_drop(design, target_shoulder, sw0, base, extra=None):
 DROP_MARGIN_CM = 3.0  # 尺寸表肩寬比預設版片肩寬多這麼多，才當落肩款處理
 
 
+def keep_neck_width(u0, body_extra):
+    """打版用身體改過（body_extra）時，collar.width 要換成多少，領口寬（公分）才和原本身體上一樣。
+    GarmentCode（bodice.add_collars）：領口寬 ＝ 頸寬 ＋ collar.width ×（袖子平衡寬 − 2 − 頸寬）（collar.width ≥ 0），
+    袖子平衡寬跟著打版用身體的肩寬走。落肩款把肩寬改大（z04 M 34.5 → 59），同一個 collar.width 的領口就被撐寬 4～6 cm
+    （z04 M 21.9 → 26.8 cm），頸側點往外落到肩膀斜坡上，領口一圈 59.8 cm（experiments/neck_width_drop.py）。"""
+    def width(body, u):
+        lo, hi = body["neck_w"], body["_base_sleeve_balance"] - 2
+        return lo + u * (hi - lo) if u >= 0 else lo * (1 + u)
+    if not body_extra:
+        return u0
+    want = width(sp.BASE_BODY, u0)
+    body = copy.deepcopy(sp.BASE_BODY)
+    for k, v in body_extra.items():
+        body[k] = v
+    lo, hi = body["neck_w"], body["_base_sleeve_balance"] - 2
+    return (want - lo) / (hi - lo) if want >= lo else want / lo - 1
+
+
+def keep_neck_depth(design, body_extra):
+    """打版用身體改過（body_extra）時，在新身體上重算 collar.fc_depth／bc_depth，讓版片領深（cm）回到
+    template_for 在原本身體上校正的目標（design["_neck_target_cm"]）。要在領口寬（keep_neck_width）設好之後呼叫。
+    2026-12-02：落肩款肩斜放平，同一個參數的領深變淺（z04 M 前 8.8 → 6.8、後 1.9 → 0.8 cm，領口寬修好後）。"""
+    if not body_extra or not design.get("_neck_target_cm"):
+        return None
+    body = copy.deepcopy(sp.BASE_BODY)
+    for k, v in body_extra.items():
+        body[k] = v
+    with contextlib.redirect_stdout(io.StringIO()):
+        return set_neck_depth_cm(design, body, MetaGarment, design["_neck_target_cm"])
+
+
 def fit2(target, template, drop_class=False):
     """在 2D 版片上把胸寬、衣長、袖長、下襬圍、肩寬修到差 0.2 cm 內。
     drop_class：判定是落肩款時，上衣換成落肩版型 DropShoulderShirt（drop_shoulder.py，肩點可以比胸寬更外面）。
@@ -254,6 +287,7 @@ def fit2(target, template, drop_class=False):
     袖山抽皺：落肩 RUFFLE_DROP、一般肩 RUFFLE_REGULAR（AI 給的 1.11～1.18 會讓肩點附近被縫線拉皺）。
     回傳 (design, 量到, 參數, 打版用身體的修改)。"""
     design = copy.deepcopy(template)
+    neck_u0 = float(design["collar"]["width"]["v"])  # 領口寬參數（在原本身體上的意思）
     design["shirt"]["flare"]["v"] = 1.0
     design["sleeve"]["connect_ruffle"]["v"] = RUFFLE_REGULAR
     bust = sp.BASE_BODY.params["bust"]
@@ -284,6 +318,8 @@ def fit2(target, template, drop_class=False):
             if incl is not None:
                 body_extra["shoulder_incl"] = incl
                 body_extra["shoulder_w"] = sw
+    design["collar"]["width"]["v"] = keep_neck_width(neck_u0, body_extra)
+    keep_neck_depth(design, body_extra)
     good_sw = sp.BASE_BODY.params["shoulder_w"]
     cap = None  # 肩寬推到畫不出來的位置後，記住畫得出來的最大打版用肩寬
     m = {}
@@ -292,6 +328,7 @@ def fit2(target, template, drop_class=False):
             design["shirt"]["flare"]["v"] = target["hem"] / (design["shirt"]["width"]["v"] * bust)
         if cap is not None and "shoulder_w" in body_extra:
             body_extra["shoulder_w"] = min(body_extra["shoulder_w"], cap)
+        design["collar"]["width"]["v"] = keep_neck_width(neck_u0, body_extra)  # 2026-12-01：領口寬不跟著打版肩寬變
         try:
             pat = sp.build(design, body_extra)
         except AssertionError:
@@ -322,8 +359,12 @@ def fit2(target, template, drop_class=False):
             body_extra["shoulder_w"] -= diff["shoulder"]
     if "shoulder_w" in body_extra:
         body_extra["shoulder_w"] = good_sw
+    design["collar"]["width"]["v"] = keep_neck_width(neck_u0, body_extra)
+    keep_neck_depth(design, body_extra)  # 2026-12-02：領深也不跟著打版身體變（迴圈裡的肩寬修正很小，只在前後各算一次）
     params = {"shirt.width": design["shirt"]["width"]["v"], "shirt.length": design["shirt"]["length"]["v"],
               "shirt.flare": design["shirt"]["flare"]["v"], "sleeve.length": design["sleeve"]["length"]["v"],
+              "collar.width": design["collar"]["width"]["v"], "collar.fc_depth": design["collar"]["fc_depth"]["v"],
+              "collar.bc_depth": design["collar"]["bc_depth"]["v"],
               **{f"打版用 {k}": v for k, v in body_extra.items()}}
     return design, m, params, body_extra
 
