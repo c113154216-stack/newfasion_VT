@@ -73,6 +73,10 @@ class Scene:
         self.cam = cam
         self.zbuf = np.full((cam.H, cam.W), -np.inf, np.float32)
         self.img = np.ones((cam.H, cam.W, 3), np.float32) * np.asarray(bg, np.float32)
+        # 環境光遮蔽（image(ao=…) 才用）：每個像素的世界座標、法線，和場景裡全部的網格
+        self.pbuf = np.zeros((cam.H, cam.W, 3), np.float32)
+        self.nbuf = np.zeros((cam.H, cam.W, 3), np.float32)
+        self.meshes = []
         L = np.array([-0.45, 0.75, 1.0])
         self.L = L / np.linalg.norm(L)
         L2 = np.array([0.8, 0.2, 0.5])
@@ -87,6 +91,7 @@ class Scene:
     def add_mesh(self, v, f, color=None, vt=None, ft=None, tex=None, ntex=None, flat=False):
         """color：固定顏色 (3,)（sRGB）；或 tex（顏色貼圖）＋ ntex（法線貼圖）＋ vt/ft。"""
         cam = self.cam
+        self.meshes.append((np.asarray(v, float), np.asarray(f)))
         P = cam.project(v)
         vn = vertex_normals(v, f)
         fn = np.cross(v[f[:, 1]] - v[f[:, 0]], v[f[:, 2]] - v[f[:, 0]])
@@ -130,6 +135,8 @@ class Scene:
             N /= np.maximum(np.linalg.norm(N, axis=1, keepdims=True), 1e-12)
             flip = (N @ cam.view) < 0  # 雙面：背面翻過來
             N[flip] *= -1
+            self.pbuf[iy, ix] = W @ v[tri]
+            self.nbuf[iy, ix] = N
             if tex is not None:
                 uv = W @ vt[ft[k]]
                 tx = np.clip((uv[:, 0] * tw).astype(int), 0, tw - 1)
@@ -153,7 +160,26 @@ class Scene:
         v, _, f, _, _ = read_obj(BODY)
         self.add_mesh(v, f, color=color)
 
-    def image(self):
+    def image(self, ao=0.0, samples=48, blur=1.2):
+        """ao＞0：加環境光遮蔽。每個像素沿法線那一側的半球射 samples 條光線，被場景裡的網格擋住的比例 S，
+        亮度乘上 (1 − ao × S)。依真實幾何算（布疊在上面、領子下面、腋下會變暗），不是手畫的陰影。
+        光線是隨機的，所以再做一點模糊（blur 像素）去掉顆粒。"""
+        if ao > 0:
+            import igl
+            from scipy.ndimage import gaussian_filter
+            cov = ~np.isinf(self.zbuf)
+            Vs, Fs, o = [], [], 0
+            for v, f in self.meshes:
+                Vs.append(v)
+                Fs.append(f + o)
+                o += len(v)
+            V, F = np.vstack(Vs), np.vstack(Fs).astype(np.int64)
+            Pp, Nn = self.pbuf[cov].astype(float), self.nbuf[cov].astype(float)
+            S = np.zeros(cov.shape, np.float32)
+            S[cov] = np.asarray(igl.ambient_occlusion(V, F, Pp + Nn * 1e-4, Nn, samples)).ravel()
+            w = gaussian_filter(cov.astype(np.float32), blur)
+            S = np.where(cov, gaussian_filter(S, blur) / np.maximum(w, 1e-6), 0)
+            self.img = self.img * (1 - ao * S)[..., None]
         out = np.clip(self.img, 0, 1) ** (1 / 2.2)
         bg = np.isinf(self.zbuf)
         out[bg] = 1.0
