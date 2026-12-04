@@ -36,3 +36,6 @@ output/
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# 進度簡報：裡面有網路商品照（有版權），只放本機
+docs/*.pptx
