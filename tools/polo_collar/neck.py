@@ -120,3 +120,45 @@ def clean_neck_faces(x, f, band=15.0, rounds=10):
         removed += int(bad.sum())
         f = f[~bad]
     return f, removed
+
+
+def fix_flat_triangles(x, f, max_angle=178.0):
+    """被壓成一條線的三角形（三個點幾乎排成一直線、最大角 > max_angle 度）：面積≈0、法向量亂指，
+    物理模擬和算折角都會出錯。修法＝把最長那條邊翻過來（跟隔壁三角形換對角線）：頂點不動、領口不動，只改兩個三角形怎麼連。
+    最長那條邊在開口上（沒有隔壁三角形）或翻了會更糟的就不動。回傳 (新的三角形, 修了幾個)。
+    2026-12-07：_polo_cut z04 M 右肩靠脖子那個角有一個：領口第 20 點 → 第 21 點 → 舊頂點 1749 排成一直線
+      （邊 0.67＋0.92＝1.59 cm，面積 0.0003 cm²，正常的約 1.5 cm²）。那件 M 是 12-02 較早版本的第 15 步做的，
+      用現在的程式重跑對不上，怎麼切出來的沒追到；第 15 步現在剪完會呼叫這個，舊的那件用 fix_flat_triangles.py 修。"""
+    f = np.array(f, dtype=np.int64)
+
+    def angles(F):
+        A = x[F]
+        out = []
+        for q in range(3):
+            e1, e2 = A[:, (q + 1) % 3] - A[:, q], A[:, (q + 2) % 3] - A[:, q]
+            cs = (e1 * e2).sum(1) / np.maximum(np.linalg.norm(e1, axis=1) * np.linalg.norm(e2, axis=1), 1e-12)
+            out.append(np.degrees(np.arccos(np.clip(cs, -1, 1))))
+        return np.stack(out, 1)
+
+    def normal(F):
+        return np.cross(x[F[:, 1]] - x[F[:, 0]], x[F[:, 2]] - x[F[:, 0]])
+
+    n = 0
+    for k in np.flatnonzero(angles(f).max(1) > max_angle):
+        tri = f[k]
+        q = int(np.argmax(angles(f[[k]])[0]))        # 最大角那個點＝夾在中間的點
+        r, p_, s_ = tri[q], tri[(q + 1) % 3], tri[(q + 2) % 3]   # 最長邊 p_–s_（f[k] 裡是 p_→s_）
+        nb = [j for j in np.flatnonzero((f == p_).any(1) & (f == s_).any(1)) if j != k]
+        if len(nb) != 1:
+            continue                                # 最長邊在開口上，翻不了
+        j = nb[0]
+        t = int(next(v for v in f[j] if v not in (p_, s_)))
+        ref = normal(f[[j]])[0]
+        new = np.array([[r, p_, t], [r, t, s_]])
+        nn = normal(new)
+        new[(nn @ ref) < 0] = new[(nn @ ref) < 0][:, ::-1]
+        if angles(new).min() <= angles(f[[k, j]]).min():
+            continue                                # 翻了沒有比較好
+        f[k], f[j] = new
+        n += 1
+    return f, n

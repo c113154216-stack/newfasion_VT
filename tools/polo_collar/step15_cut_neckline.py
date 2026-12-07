@@ -31,7 +31,7 @@ import matplotlib.pyplot as plt  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from neck import ROOT, clean_neck_faces, load_garment, neck_loop, old_collar_faces, spec_path, stitch_pairs  # noqa: E402
+from neck import ROOT, clean_neck_faces, fix_flat_triangles, load_garment, neck_loop, old_collar_faces, spec_path, stitch_pairs  # noqa: E402
 sys.path.insert(0, str(ROOT / "docs" / "驗證_貼圖"))
 import render_textured as rt  # noqa: E402
 
@@ -248,6 +248,10 @@ def main():
         f2 = f2[(f2[:, 0] != f2[:, 1]) & (f2[:, 1] != f2[:, 2]) & (f2[:, 0] != f2[:, 2])]
     lp = np.array(keep)
     cbk = int(np.flatnonzero(lp == next(v for v in lp if cb_id in seg2[v].split(",")))[0])
+    # 被壓成一條線的三角形（三點排成一直線）：翻最長那條邊（2026-12-07）
+    f2, n_flat = fix_flat_triangles(x2, f2)
+    if n_flat:
+        print(f"壓成一條線的三角形：{n_flat} 個（翻邊修好）")
     print(f"合併太近的切點：{len(merge)} 個；領口剩 {len(lp)} 點，最短一段 "
           f"{np.linalg.norm(np.diff(x2[np.r_[lp, lp[0]]], axis=0), axis=1).min():.2f} cm")
 
