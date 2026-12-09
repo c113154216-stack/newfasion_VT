@@ -12,6 +12,7 @@ r"""把 spec_batch.py 照尺寸表縫好的各尺碼匯出給 engine（格式同
       --textures：另外輸出縫線／細節貼圖（tools/texture/seam_trim.py、detail_trim.py）和 UV，OBJ 不動：
         <資料夾>_uv.json（每個面三個角的 UV，面的順序、角的順序和 OBJ 一樣）、_color.png、_normal.png；
         有立體零件的（扣子、帽繩）再加 parts.obj、parts_attach.json。格式見 docs/需求_試穿頁貼圖.md
+      --batch _batch_smallbody --betas <.npy> --label 名稱：匯出換過打版身體的那批（2026-12-09，z05／z07 縫在瘦身體上）
       --only：只匯出這幾件（逗號分隔）；--suffix：代號後面加字，不能有底線（engine 用資料夾名第一個底線前的字當代號；和試穿頁上舊的同一件並排比較，不蓋掉舊的）
 輸出：output/physics_export/size_chart/<代號>_<名稱>/；給了 VTO_PROJ 就複製到 garment/meshes/neutral/，
       並把這些衣服加進 Complete_System/garments.json（同代號的先拿掉再加，可重跑）
@@ -118,9 +119,32 @@ def export_textures(g, sdir, dst, folder, flip, lift):
     return note
 
 
-def main(vto=None, only=None, suffix="", textures=False):
+def shoulder_top(b):
+    """肩頂 (y, z)，公尺：和 engine 的 cloth/garment_io.shoulder_top 同一個定義（|x| 0.10～0.18 m 最高點往下 3 cm 的前後中心）。"""
+    ax = np.abs(b[:, 0])
+    band = (ax > 0.10) & (ax < 0.18)
+    top = b[band, 1].max()
+    return float(top), float(b[band & (b[:, 1] > top - 0.03), 2].mean())
+
+
+def main(vto=None, only=None, suffix="", textures=False, batch=None, betas=None, label=None):
+    """batch：spec_batch 的輸出資料夾名（預設 _batch）；betas：那批打版用的身體形狀 .npy（spec_batch.py --betas）。
+    給了 betas：衣服是縫在那個身體上的，匯出時先換成那個身體的座標，再平移 (y, z) 讓它的肩頂對上 β=0 身體的肩頂
+    （engine 讀 neutral 衣服時假設是縫在 β=0 身體上、只照肩頂平移到使用者身體），固定點和穿模檢查也用那個身體。"""
+    global BATCH
+    if batch:
+        BATCH = BATCH.parent / batch
     _, _, lift = prepare_smplx_body("neutral")
     bv, bf, weights = smplx_body.make_body("neutral")
+    shift = np.zeros(3)
+    if betas is not None:
+        bv0 = bv
+        bv, bf, weights = smplx_body.make_body("neutral", np.load(betas))
+        lift = float(-bv[:, 1].min())                     # 縫的時候是這個身體腳底在 0
+        (y0, z0), (y1, z1) = shoulder_top(bv0), shoulder_top(bv)
+        shift = np.array([0.0, y0 - y1, z0 - z1])
+        bv = bv + shift
+        print(f"打版身體 {Path(betas).name}：肩頂平移 y {shift[1] * 100:+.2f} cm、z {shift[2] * 100:+.2f} cm 對上 β=0 身體", flush=True)
     english = {d.name.split("_", 1)[0]: d.name.split("_", 1)[1] for d in SOURCES.iterdir() if d.is_dir()}
     entries = []
     for gdir in sorted(d for d in BATCH.iterdir() if d.is_dir() and d.name.startswith("z")):
@@ -134,7 +158,7 @@ def main(vto=None, only=None, suffix="", textures=False):
             folder = f"{code}_{english[gdir.name]}"
             x, f = igl.read_triangle_mesh(str(sdir / f"{gdir.name}_{sdir.name}.obj"))
             f, flip = orient_faces(f)
-            xm = x / 100.0 - [0.0, lift, 0.0]
+            xm = x / 100.0 - [0.0, lift, 0.0] + shift
             dst = OUT / folder
             dst.mkdir(parents=True, exist_ok=True)
             write_obj(dst / f"{folder}.obj", xm, f)
@@ -144,15 +168,17 @@ def main(vto=None, only=None, suffix="", textures=False):
             inside = igl.fast_winding_number_for_meshes(bv, bf, xm) > 0.5
             (dst / f"{folder}_pins.json").write_text(json.dumps({
                 "units": "m", "up_axis": "+y", "front_axis": "+z",
-                "coordinates": "SMPL-X 原始座標（neutral、θ=0、β 全 0，和 engine 的身體相同，不用再平移對齊）",
+                "coordinates": "SMPL-X 原始座標（neutral、θ=0、β 全 0，和 engine 的身體相同，不用再平移對齊）" if betas is None else
+                    "縫在較瘦的 SMPL-X 身體（neutral、θ=0、betas 見 note）上，已平移到肩頂對上 β=0 身體",
                 "pose": "T-pose（SMPL-X θ=0）",
                 "n_vertices": int(len(xm)), "n_faces": int(len(f)), "has_uv": bool(tex_note and tex_note.startswith("縫線")), "resolution_cm": rec.get("頂點間距cm", RESOLUTION),
                 "pins": {"neck_shoulder_band": band, **({"hood": hood} if hood else {})},
                 "check": {"穿進身體的頂點%": round(100 * float(inside.mean()), 2), "固定點距離上限 m": CONTACT_M},
-                "note": "照廠商尺寸表打版（flows/size_chart/spec_batch.py）；頂點編號 0 起算，順序和 OBJ 的 v 行相同",
+                "note": "照廠商尺寸表打版（flows/size_chart/spec_batch.py）；頂點編號 0 起算，順序和 OBJ 的 v 行相同"
+                + ("" if betas is None else f"；打版身體 betas {np.round(np.load(betas), 3).tolist()}（尺寸表胸圍比 β=0 身體小，縫在 β=0 身體上會被撐開）"),
             }, ensure_ascii=False, indent=1), encoding="utf-8")
             shutil.copy(sdir / "量測.json", dst / "量測.json")
-            name = f"{rec['衣服'].split('_', 1)[1]}・{sdir.name} 號" + (f"（{suffix.strip('_')}）" if suffix else "")
+            name = f"{rec['衣服'].split('_', 1)[1]}・{sdir.name} 號" + (f"（{label or suffix.strip('_')}）" if suffix or label else "")
             kind, color, rough = STYLE.get(gdir.name, ("tee", "#888888", 0.85))
             entries.append({"code": code, "name": name, "mesh": f"garment/meshes/neutral/{folder}",
                             "fit_type": None, "has_size_chart": False,
@@ -181,7 +207,7 @@ def main(vto=None, only=None, suffix="", textures=False):
 if __name__ == "__main__":
     args = sys.argv[1:]
     opt = {}
-    for k in ("--only", "--suffix"):
+    for k in ("--only", "--suffix", "--batch", "--betas", "--label"):
         if k in args:
             i = args.index(k)
             opt[k] = args[i + 1]
@@ -189,4 +215,5 @@ if __name__ == "__main__":
     tex = "--textures" in args
     if tex:
         args.remove("--textures")
-    main(*args, only=set(opt["--only"].split(",")) if "--only" in opt else None, suffix=opt.get("--suffix", ""), textures=tex)
+    main(*args, only=set(opt["--only"].split(",")) if "--only" in opt else None, suffix=opt.get("--suffix", ""), textures=tex,
+         batch=opt.get("--batch"), betas=opt.get("--betas"), label=opt.get("--label"))

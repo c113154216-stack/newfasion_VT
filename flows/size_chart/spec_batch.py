@@ -508,6 +508,45 @@ def summary():
     print(f"{len(items)} 件 → {OUT / '總表.json'}")
 
 
+BETAS_SCALE_FIELDS = {"bust", "underbust", "bust_points", "waist", "waist_back_width", "hips", "hip_back_width",
+                      "bum_points", "back_width", "shoulder_w", "leg_circ"}
+
+
+def prepare_betas_body(betas_path, gender="neutral"):
+    """換打版身體（2026-12-09）：SMPL-X 加上 betas（.npy）做出的身體，取代 β 全 0 的中性身體。
+    尺寸檔照「同一套量法的比例」換算：新欄位 ＝ 現在用的 mean_all 欄位 × 新身體量測 ／ β=0 身體量測
+    （measure_body.FIELD_FROM 決定每個欄位跟哪個量測走；角度類照舊）。
+    用途：尺寸表比 β=0 身體還小的合身款（z05、z07），縫在 β=0 身體上一定被撐開，量不到尺寸表。
+    回傳 (腳底在 0 的 obj, 尺寸檔, 往上移了多少公尺)，跟 prepare_smplx_body 一樣。"""
+    import measure_body as mb
+    import smplx_body
+    betas = np.load(betas_path)
+    feet0, yml0, _ = prepare_smplx_body(gender)          # β=0 身體和它的尺寸檔（換算的基準）
+    v0, f0, _ = smplx_body.make_body(gender)
+    v, f, _ = smplx_body.make_body(gender, betas)
+    m0, m1 = mb.measure(v0 * 100, f0), mb.measure(v * 100, f)
+    base = yaml.safe_load(Path(yml0).read_text())
+    for field, val in list(base["body"].items()):
+        key = mb.FIELD_FROM.get(field)
+        # 只換算圍度、寬度：瘦身體上量高度位置的地標（脖子、胯下、臀線）不穩，量到領口寬 ×1.85、胯下 ×2.15，
+        # 長度類照舊（身高本來就一樣），領口寬也照舊
+        if key is not None and field in BETAS_SCALE_FIELDS:
+            base["body"][field] = float(float(val) * m1[key] / m0[key])
+    folder = OUT / "_bodies"
+    folder.mkdir(parents=True, exist_ok=True)
+    tag = Path(betas_path).stem
+    lift = float(-v[:, 1].min())
+    obj = folder / f"smplx_{gender}_{tag}_feet0.obj"
+    igl.write_triangle_mesh(str(obj), v + [0.0, lift, 0.0], f)
+    igl.write_triangle_mesh(str(folder / f"smplx_{gender}_{tag}.obj"), v, f)
+    yml = folder / f"smplx_{gender}_{tag}.yaml"
+    yml.write_text(yaml.safe_dump(base), encoding="utf-8")
+    print(f"打版身體：{obj.name}｜胸圍 {base['body']['bust']:.1f}、腰圍 {base['body']['waist']:.1f}、"
+          f"臀圍 {base['body']['hips']:.1f}（尺寸檔單位，β=0 身體是 "
+          f"{yaml.safe_load(Path(yml0).read_text())['body']['bust']:.1f}）", flush=True)
+    return obj, yml, lift
+
+
 def main(*args):
     if "--summary" in args:
         return summary()
@@ -516,7 +555,7 @@ def main(*args):
     global OUT
     args = list(args)
     opt = {}
-    for k in ("--drop", "--out", "--sizes"):  # --drop a|b、--out 輸出資料夾名（output/spec_to_pattern/ 下）、--sizes S,M
+    for k in ("--drop", "--out", "--sizes", "--betas"):  # --drop a|b、--out 輸出資料夾名（output/spec_to_pattern/ 下）、--sizes S,M、--betas 身體形狀 .npy
         if k in args:
             i = args.index(k)
             opt[k] = args[i + 1]
@@ -525,7 +564,10 @@ def main(*args):
         OUT = OUT.parent / opt["--out"]
     sizes = opt["--sizes"].split(",") if "--sizes" in opt else None
     sp.dm.ensure_system_json()
-    body_obj, body_yaml, _ = prepare_smplx_body("neutral")
+    if "--betas" in opt:
+        body_obj, body_yaml, _ = prepare_betas_body(str(Path(opt["--betas"]).resolve()))
+    else:
+        body_obj, body_yaml, _ = prepare_smplx_body("neutral")
     for gid in (args or TEMPLATES):
         run(gid, body_obj, body_yaml, drop=opt.get("--drop"), sizes=sizes)
 
