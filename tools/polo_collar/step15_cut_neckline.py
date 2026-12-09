@@ -31,7 +31,7 @@ import matplotlib.pyplot as plt  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from neck import ROOT, clean_neck_faces, fix_flat_triangles, load_garment, neck_loop, old_collar_faces, spec_path, stitch_pairs  # noqa: E402
+from neck import ROOT, clean_neck_faces, snp_points, fix_flat_triangles, load_garment, neck_loop, old_collar_faces, spec_path, stitch_pairs  # noqa: E402
 sys.path.insert(0, str(ROOT / "docs" / "驗證_貼圖"))
 import render_textured as rt  # noqa: E402
 
@@ -40,6 +40,7 @@ plt.rcParams["font.family"] = ["Microsoft JhengHei", "sans-serif"]
 CODE, SIZE = "z04", "M"
 SRC, DST = "_batch", "_polo_cut"
 CF_ABOVE_ARG = WIDEN_ARG = None
+NO_CUT = False
 for _a in sys.argv[1:]:   # 例：--src=_polo_base/u0.0 --dst=_polo_cut（POLO 用的衣身可以換成領口改窄重縫的那件）
     if _a.startswith("--src="):
         SRC = _a.split("=", 1)[1]
@@ -47,6 +48,10 @@ for _a in sys.argv[1:]:   # 例：--src=_polo_base/u0.0 --dst=_polo_cut（POLO �
         DST = _a.split("=", 1)[1]
     elif _a.startswith("--cf-above-notch="):   # 前中心比鎖骨中間高幾公分（預設 2）
         CF_ABOVE_ARG = float(_a.split("=", 1)[1])
+    elif _a == "--no-cut":   # 2026-12-08（使用者）：不往下剪，只拿掉舊領子、找出領口（前領口留在縫好的高度）
+        NO_CUT = True
+    elif _a.startswith("--code="):     # 2026-12-08：別件 POLO，例：--code=h04（衣身要先放在 <src>/<code>/<號>/）
+        CODE = _a.split("=", 1)[1]
     elif _a.startswith("--size="):     # 例：--size=S（預設 M）
         SIZE = _a.split("=", 1)[1]
     elif _a.startswith("--widen="):
@@ -161,8 +166,13 @@ def main():
     f, n_clean = clean_neck_faces(x, f)   # 領口邊界捏在一點上的三角形（尖刺、蝴蝶結）
     _, loop, _, _, cb = neck_loop(CODE, SIZE, SRC)
     src = ROOT / "output" / "spec_to_pattern" / SRC / CODE / SIZE
-    m = json.loads((src / "量測.json").read_text(encoding="utf-8"))
-    snp = [m["量測點"]["肩頸點"][k] for k in ("left", "right")]
+    if (src / "量測.json").exists():
+        m = json.loads((src / "量測.json").read_text(encoding="utf-8"))
+        snp = [m["量測點"]["肩頸點"][k] for k in ("left", "right")]
+    else:   # 沒有尺寸表量測的衣服（2026-12-08 h04）：頸側點＝前後片領口縫線交會的點（neck.snp_points）
+        snp = snp_points(CODE, SIZE, SRC)
+        print(f"沒有量測檔：頸側點用前後片領口縫線交會點 {snp}（高 {x[snp[0], 1]:.1f}／{x[snp[1], 1]:.1f} cm、"
+              f"離前中心 {x[snp[0], 0] - x[loop[0], 0]:+.1f}／{x[snp[1], 0] - x[loop[0], 0]:+.1f} cm）")
     BV, _, BF, _, _ = rt.read_obj(rt.BODY)
     bv = BV * 100
     global BODY_F
@@ -197,6 +207,8 @@ def main():
     val[(yc - yn) < MIN_CUT] = 1e3
     s[front] = val
     s[np.abs(s) < SNAP] = 0.0
+    if NO_CUT:
+        s[:] = 1e3   # 全部留著
     # 裁線一定要通過前中心縫線上的一個點：不然切點可能落在斜邊上、沒有前中心縫線的標籤，
     # 後面「剪開口」找不到前中心（領口改窄重縫的衣身就遇到）。取縫線上最接近目標高度的點，讓它剛好在線上。
     cf_id = next(f"stitch_{i}" for i, p, q in stitch_pairs(stitches) if {p, q} == {"left_ftorso", "right_ftorso"})
@@ -259,7 +271,8 @@ def main():
     dst.mkdir(parents=True, exist_ok=True)
     igl.write_triangle_mesh(str(dst / f"{CODE}_{SIZE}.obj"), x2, f2)
     (dst / "segmentation.txt").write_text("\n".join(seg2), encoding="utf-8")
-    shutil.copy(src / "量測.json", dst / "量測.json")
+    if (src / "量測.json").exists():   # 依尺寸表打版的才有（別件 POLO 沒有）
+        shutil.copy(src / "量測.json", dst / "量測.json")
     sp_src = spec_path(src, CODE, SIZE)   # 重縫的衣身有自己的縫線表（編號跟著那次 build），一起帶過去
     if sp_src.name == "_spec.json":
         shutil.copy(sp_src, dst / "_spec.json")
@@ -293,9 +306,9 @@ def main():
         ax.scatter(n2[0], n2[1], s=40, c="#2f6fd6", zorder=5)
         ax.set_title(title, fontsize=14)
         ax.axis("off")
-    fig.suptitle(f"z04 POLO {SIZE}：前領口裁到鎖骨中間（藍點，{notch_y:.1f} cm）；紅線＝領口", fontsize=15)
+    fig.suptitle(f"{CODE} POLO {SIZE}：前領口裁到鎖骨中間（藍點，{notch_y:.1f} cm）；紅線＝領口", fontsize=15)
     fig.tight_layout()
-    png = ROOT / "output" / "polo_collar" / f"step15_cut_neckline{DST.replace('/', '_').replace('_polo_cut', '')}{'' if SIZE == 'M' else '_' + SIZE}.png"
+    png = ROOT / "output" / "polo_collar" / f"step15_cut_neckline{DST.replace('/', '_').replace('_polo_cut', '')}{'' if CODE == 'z04' else '_' + CODE}{'' if SIZE == 'M' else '_' + SIZE}.png"
     fig.savefig(png, dpi=90)
     print("圖：", png)
 

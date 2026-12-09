@@ -78,6 +78,25 @@ def neck_loop(code=None, size=None, batch=None):
     return x, loop, s, float(seglen.sum()), list(loop).index(cb)
 
 
+def snp_points(code=None, size=None, batch=None):
+    """頸側點（左、右）：同時在「前片領口縫線」和「後片領口縫線」上的點（前後片在肩線交會處）。
+    沒有尺寸表量測（量測.json）的衣服用這個（2026-12-08 h04：後領縫得很高，「領口最高點」會落在後面，不能用）。
+    找不到交會點的那一邊回傳 None。"""
+    batch, code, size = batch or BATCH, code or CODE, size or SIZE
+    d = ROOT / "output" / "spec_to_pattern" / batch / code / size
+    seg = (d / "segmentation.txt").read_text().splitlines()
+    stitches = json.loads(spec_path(d, code, size).read_text(encoding="utf-8"))["pattern"]["stitches"]
+    side = {}
+    for i, p_, q_ in stitch_pairs(stitches):
+        if ("collar" in p_) != ("collar" in q_) and "torso" in p_ + q_:
+            side[f"stitch_{i}"] = p_ if "torso" in p_ else q_
+    out = []
+    for s_ in ("left", "right"):
+        hit = [v for v, t in enumerate(seg) if {side[k] for k in set(t.split(",")) & side.keys()} >= {f"{s_}_ftorso", f"{s_}_btorso"}]
+        out.append(hit[0] if hit else None)
+    return out
+
+
 def old_collar_faces(f, seg, stitches):
     """舊領子的三角形（布林陣列）。
     有頂點標著 collar 的；或有頂點「只」在領子自己的縫線上（領片和領片之間，例如 z04 的 stitch_6、13、28）。

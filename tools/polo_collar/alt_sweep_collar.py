@@ -56,6 +56,11 @@ SEAM_CUT = 5.0      # 縫線切掉肩線那兩個角：比這個寬度（cm）�
 SEAM_BLEND = 0.5    # 從兩端往後多遠才完全照削平的縫線（前端門襟旁邊照原本領口）
 GUIDE_K = 3         # 導引曲線留幾個諧波（越少越圓順；5 還留著後領轉角的凸起，2026-12-06 改 3）
 TIP_ZONE, TIP_TWIST = 10.0, 35.0      # 領尖：兩端幾公分內往側邊轉、最多轉幾度
+TIP_FLAT = False    # 2026-12-08：領尖只在水平方向往側邊轉（領口往後爬時，沿領口的「側邊」帶往上的成分，會把領尖抬起來）
+END_HINT_DEG = None  # 2026-12-08：領子兩端（沒有領座）翻領方向的提示：往前再往上幾度（None＝照舊往上 A）；別件 POLO 才不會一邊往前平伸
+WRAP_DEPTH = 3.0    # 2026-12-08：翻領點在衣服底下多深以內才推出來；不挖領口時前面衣服鼓在喉嚨前，領尖會陷 3.3 cm → 用 6
+TIP_SHARP = 0.0     # 2026-12-08：領尖附近（離端點這麼多公分內）翻領沿領子方向少抹一點，抹圓的領尖保持尖；0＝照舊
+END_SMOOTH = False  # 2026-12-08：兩端那欄翻領也一起抹平（不抹的話被身體推歪就留著歪）
 END_OVER = 0.20     # 沒有門襟時：兩端各伸過前中心多少（兩端疊在一起，不露縫）
 SKIP_PLACKET = True # 門襟那一段不縫領子（2026-12-04 使用者定：真的 POLO 把領子立起來，門襟上方是空的）
                     #   → 領子兩端停在門襟兩側外緣（前中心 ±PW/2），沒有門襟（PL＝0）時才照舊兩端疊過前中心
@@ -67,16 +72,21 @@ PW, PL = 2.5, 13.0                   # 門襟寬、長
 BUTTONS = (2.0, 5.6, 9.2)            # 扣子離門襟頂端
 WHITE, BLUE = (0.90, 0.90, 0.88), (0.16, 0.30, 0.62)
 THREAD, BTN, DARK = (0.12, 0.22, 0.45), (0.95, 0.95, 0.93), (0.05, 0.08, 0.15)
-# 命令列：--size=S、--tag=名字、參數=值（例：WC=6.5 BUTTONS=() PL=0）→ 同一套規則換參數
-SZ, TAG = "M", ""
+# 命令列：--code=h04（哪件衣服，預設 z04）、--size=S、--tag=名字、參數=值（例：WC=6.5 BUTTONS=() PL=0）→ 同一套規則換參數
+SZ, TAG, CODE = "M", "", "z04"
 for _a in sys.argv[1:]:
     if _a.startswith("--size="):
         SZ = _a.split("=", 1)[1]
+    elif _a.startswith("--batch="):   # 2026-12-08：衣身批次（預設 _polo_cut；不挖前領口的是 _polo_nocut）
+        GDIR = ROOT / "output" / "spec_to_pattern" / _a.split("=", 1)[1] / "z04" / "M"
+    elif _a.startswith("--code="):   # 2026-12-08：別件 POLO（第 15 步要先用同一個 --code 裁好領口）
+        CODE = _a.split("=", 1)[1]
     elif _a.startswith("--tag="):
         TAG = "_" + _a.split("=", 1)[1]
     elif "=" in _a and _a.split("=", 1)[0].isupper():
         globals()[_a.split("=", 1)[0]] = eval(_a.split("=", 1)[1])
-GDIR = GDIR.parent / SZ
+GDIR = GDIR.parent.parent / CODE / SZ
+NAME = SZ if CODE == "z04" else f"{CODE}_{SZ}"   # 輸出檔名：z04 照舊（alt_sweep_collar_M），別件加代號
 
 
 def smoothstep(t):
@@ -89,7 +99,7 @@ def unit(v):
 
 
 # ---- 讀資料 ----
-gv, gf = igl.read_triangle_mesh(str(GDIR / f"z04_{SZ}.obj"))
+gv, gf = igl.read_triangle_mesh(str(GDIR / f"{CODE}_{SZ}.obj"))
 gf = gf.astype(np.int64)
 loop = np.array(json.loads((GDIR / "neck_loop.json").read_text(encoding="utf-8"))["loop"])
 BV, _, BF, _, _ = rt.read_obj(rt.BODY)
@@ -114,12 +124,12 @@ def push_body(P, off=OFF_B):
 
 
 def wrap_garment(P, off=OFF_G):
-    """在衣服底下或貼太近的點推到衣服外 off（只管最近點在三角形內部、離衣服 3 cm 內的點）。"""
+    """在衣服底下或貼太近的點推到衣服外 off（只管最近點在三角形內部、離衣服 WRAP_DEPTH 內的點）。"""
     d2, fi, c = igl.point_mesh_squared_distance(P, gv, gf)
     n = gn[fi]
     h = ((P - c) * n).sum(1)
     tang = np.linalg.norm((P - c) - h[:, None] * n, axis=1)
-    bad = (h < off) & (tang < 0.3) & (h > -3.0)
+    bad = (h < off) & (tang < 0.3) & (h > -WRAP_DEPTH)
     P = P.copy()
     P[bad] = c[bad] + n[bad] * off
     return P
@@ -197,6 +207,8 @@ rr = ROLL_R * np.clip(hs / 1.0, 0, 1)                      # 翻折半徑跟著�
 gam = np.radians(GAMMA_END + (GAMMA_BACK - GAMMA_END) * tt)
 tw = np.radians(TIP_TWIST) * (1 - smoothstep(d_end / TIP_ZONE))
 side = np.where(u < (u0 + u1) / 2, 1.0, -1.0)[:, None] * T   # 從那一端往領子裡面（往後）的方向
+if TIP_FLAT:
+    side = unit(side * np.array([1.0, 0, 1.0]))
 
 # 領座：縫線（C，照領口）→ 翻折線（導引曲線往上 hs；兩端沒有領座的地方回到縫線上）
 NS, NR, NF = 7, 6, 16
@@ -250,9 +262,18 @@ for _ in range(2):   # 碰到脖子：整欄往外移（沿領子取包絡再抹
     need = need_body(stand[:, 1:].reshape(-1, 3), OFF_B).reshape(N_U, NS - 1).max(1)
     Fold = Fold + Rh * smooth_u(np.clip(need, 0, None), 15, 31)[:, None]
 stand = C[:, None] + (Fold - C)[:, None] * fr[None, :, None]
-A2 = unit(Fold - C + A * 0.05)   # 沒有領座的地方 Fold＝C，用設計的方向
+# 沒有領座的地方 Fold＝C，用提示的方向。2026-12-08：提示原本是 A（往上）→ 兩端翻領往哪倒全看「推離身體」漏過來多少：
+#   z04 兩端都被推、剛好變成往前（翻領往下垂）；h04 右端沒被推 → 往上 → 翻領往前平伸出去。
+#   END_HINT_DEG＝提示改成「往前（Rh）再往上這麼多度」（z04 兩端實際是往前、往上約 6°）；None＝照舊用 A
+if END_HINT_DEG is None:
+    hint = A
+else:
+    hint = unit(Rh * np.cos(np.radians(END_HINT_DEG)) + up * np.sin(np.radians(END_HINT_DEG)))
+A2 = unit(Fold - C + hint * 0.05)
 B = unit(np.cross(T, A2))
-B[(B * Rh).sum(1) < 0] *= -1
+# 翻領往哪一面翻：原本看 B 有沒有朝外（Rh）；兩端領座往前倒（A2≈Rh）時 B 幾乎垂直 Rh、正負號變成亂猜（翻領會往上立）
+#   → 2026-12-08 改成朝「外、偏下」判斷（中間領座直立時結果一樣）
+B[(B * (Rh - 0.5 * up)).sum(1) < 0] *= -1
 # 翻折半圈
 th = np.linspace(0, np.pi, NR + 1)[1:]
 roll = np.stack([Fold + B * (rr * (1 - np.cos(a)))[:, None] + A2 * (rr * np.sin(a))[:, None] for a in th], 1)
@@ -270,7 +291,11 @@ def fix_length(col, L):
     d = np.linalg.norm(np.diff(col, axis=0), axis=1)
     cs = np.r_[0, np.cumsum(d)]
     if cs[-1] < L:
-        col = np.vstack([col, col[-1] + unit(col[-1] - col[-2]) * (L - cs[-1])])
+        # 2026-12-08：貼衣服時尾巴幾個點可能擠在一起，最後一段方向是亂的（S 領尖因此往內戳進衣服 3.3 cm）
+        #   → 改用最後一段夠長（≥ 0.1 cm）的方向延長
+        k = np.where(d >= 0.1)[0]
+        k = k[-1] if len(k) else len(d) - 1
+        col = np.vstack([col, col[-1] + unit(col[k + 1] - col[k]) * (L - cs[-1])])
         cs = np.r_[cs, L]
     want = np.linspace(0, L, len(d) + 1)
     return np.stack([np.interp(want, cs, col[:, k]) for k in range(3)], 1)
@@ -279,7 +304,11 @@ def fix_length(col, L):
 def smooth_fall(f, sigma):
     g = f.copy()
     g[:, 1:] = gaussian_filter1d(f[:, 1:], sigma, axis=0, mode="nearest")
-    g[[0, -1]] = f[[0, -1]]   # 兩端那欄不動，領尖保持尖
+    if TIP_SHARP > 0:
+        w = smoothstep(d_end / TIP_SHARP)[:, None, None]
+        g[:, 1:] = f[:, 1:] + (g[:, 1:] - f[:, 1:]) * w
+    if not END_SMOOTH:
+        g[[0, -1]] = f[[0, -1]]   # 兩端那欄不動，領尖保持尖
     return g
 
 
@@ -417,7 +446,7 @@ for d in BUTTONS:
 buttons, holes = merge(btn), merge(holes)
 
 # ---- 存檔、畫圖 ----
-igl.write_triangle_mesh(str(OUT / f"alt_sweep_collar_{SZ}{TAG}.obj"), collar_V, collar_F)
+igl.write_triangle_mesh(str(OUT / f"alt_sweep_collar_{NAME}{TAG}.obj"), collar_V, collar_F)
 
 
 def write_full(path):
@@ -427,7 +456,7 @@ def write_full(path):
     o = 0
     with open(path, "w", encoding="utf-8") as fh:
         NL = chr(10)
-        fh.write(f"# alt_sweep_collar.py 產生｜z04 {SZ}{TAG}｜單位 cm{NL}")
+        fh.write(f"# alt_sweep_collar.py 產生｜{CODE} {SZ}{TAG}｜單位 cm{NL}")
         for name, v, f in parts:
             fh.write(f"o {name}{NL}")
             fh.writelines(f"v {a:.5f} {b:.5f} {c:.5f}{NL}" for a, b, c in v)
@@ -439,7 +468,7 @@ def write_full(path):
             o += len(v)
 
 
-write_full(OUT / f"alt_sweep_collar_{SZ}{TAG}_full.obj")
+write_full(OUT / f"alt_sweep_collar_{NAME}{TAG}_full.obj")
 plain, _ = igl.bfs_orient(gf)
 
 
@@ -473,8 +502,8 @@ if __name__ == "__main__":
         ax.imshow(draw(cam_at(cc, yaw, pitch, half, 1800 if half < 0.2 else 700)))
         ax.set_title(vn, fontsize=15)
         ax.axis("off")
-    fig.suptitle(f"z04 {SZ}{TAG}｜領口 {Ltot:.1f} cm｜另一種做法：長方形羅紋領直接搭出來（領座→翻折→翻領往外下倒、貼衣服、兩端往側邊轉成領尖）；門襟、扣子貼在衣身上",
+    fig.suptitle(f"{CODE} {SZ}{TAG}｜領口 {Ltot:.1f} cm｜另一種做法：長方形羅紋領直接搭出來（領座→翻折→翻領往外下倒、貼衣服、兩端往側邊轉成領尖）；門襟、扣子貼在衣身上",
                  fontsize=15)
-    png = OUT / f"alt_sweep_collar_{SZ}{TAG}.png"
+    png = OUT / f"alt_sweep_collar_{NAME}{TAG}.png"
     fig.savefig(png, dpi=80)
     print("圖：", png)

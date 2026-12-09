@@ -39,6 +39,11 @@ SNAP = 0.6                   # 衣服領口頂點離領子端點不到這麼遠�
 MIN_SEG = 0.3                # 每一欄沿布的一段至少多長（cm）；兩端領座矮的地方段數變少
 MAX_DU = 2.0                 # 欄距超過這個（cm）中間補欄
 SUF = "" if LOW else "_full"
+CLEAR = 0.15                 # 2026-12-08：翻領底下的衣服頂點至少要在翻領下面這麼深（cm）；
+                             #   降點數後翻領三角形大，衣服在肩頸點的折角會從兩個領子頂點中間穿出來（S 0.43 cm，引擎裡看到白點）
+for _a in sys.argv[1:]:
+    if _a.startswith("CLEAR="):
+        CLEAR = float(_a.split("=", 1)[1])
 
 gv0, gf, loop = m.gv, m.gf, m.loop
 NG = len(gv0)
@@ -187,6 +192,49 @@ GF, CFg = newid[garment_F], newid[collar_F]
 collar_off = newid[NG]
 
 
+# ---- 4. 翻領讓開衣服：衣服頂點穿出翻領（或離翻領底面不到 CLEAR）→ 那個翻領三角形的三個點往外推 ----
+def clear_fall(V, n_it=6):
+    FF = CFg[frow >= NS_E + NR_E]
+    gid = np.setdiff1d(np.unique(GF), np.unique(CFg))          # 純衣服頂點（縫線點算領子的）
+    pushed = np.zeros(len(V))
+    n0 = None
+    for _ in range(n_it):
+        nf = fn(V, FF)
+        _, bfi, bc = igl.point_mesh_squared_distance(V[FF].mean(1), m.bv, m.bf)
+        nf *= np.sign((nf * m.bn[bfi]).sum(1))[:, None]          # 翻領法向朝外（離開身體）
+        Q = V[gid]
+        d2, fi, c = igl.point_mesh_squared_distance(Q, V, FF)
+        h = ((Q - c) * nf[fi]).sum(1)
+        tang = np.linalg.norm((Q - c) - h[:, None] * nf[fi], axis=1)
+        bad = (h > -CLEAR) & (tang < 0.3) & (h < 2.0)
+        if n0 is None:
+            n0 = bad.sum()
+        if not bad.any():
+            break
+        need = np.zeros(len(V))
+        for k in np.where(bad)[0]:
+            for v in FF[fi[k]]:
+                need[v] = max(need[v], h[k] + CLEAR)
+        mv = need > 0
+        vn = np.zeros((len(V), 3))
+        np.add.at(vn, FF.ravel(), np.repeat(nf, 3, axis=0))
+        vn = vn / np.maximum(np.linalg.norm(vn, axis=1, keepdims=True), 1e-9)
+        V[mv] += vn[mv] * need[mv, None]
+        pushed += need
+    return V, n0, pushed
+
+
+def fn(Vx, Fx):
+    n = np.cross(Vx[Fx[:, 1]] - Vx[Fx[:, 0]], Vx[Fx[:, 2]] - Vx[Fx[:, 0]])
+    return n / np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-12)
+
+
+if CLEAR > 0:
+    V, n_poke, pushed = clear_fall(V)
+    CV = V[collar_off:collar_off + len(CV)]
+    print(f"翻領讓開衣服：一開始 {n_poke} 個衣服頂點離翻領底面不到 {CLEAR} cm，翻領點往外推最多 {pushed.max():.2f} cm（{(pushed > 0).sum()} 個點）")
+
+
 # ---- 檢查 ----
 def fn(Vx, Fx):
     return np.cross(Vx[Fx[:, 1]] - Vx[Fx[:, 0]], Vx[Fx[:, 2]] - Vx[Fx[:, 0]])
@@ -256,10 +304,10 @@ print(f"合併後：{len(V)} 頂點（衣服 {collar_off}、領子 {len(V) - col
       f"另外門襟／車縫線／扣子貼片 {n_deco} 頂點")
 
 # ---- 存檔 ----
-OUTP = m.OUT / f"alt_attach_{m.SZ}{m.TAG}{SUF}.obj"
+OUTP = m.OUT / f"alt_attach_{m.NAME}{m.TAG}{SUF}.obj"
 with open(OUTP, "w", encoding="utf-8") as fh:
     NL = chr(10)
-    fh.write(f"# alt_attach.py 產生｜z04 {m.SZ}{m.TAG}{SUF}｜衣身＋領子同一塊網格（縫線共用頂點）｜單位 cm{NL}")
+    fh.write(f"# alt_attach.py 產生｜{m.CODE} {m.SZ}{m.TAG}{SUF}｜衣身＋領子同一塊網格（縫線共用頂點）｜單位 cm{NL}")
     fh.writelines(f"v {a:.5f} {b:.5f} {c:.5f}{NL}" for a, b, c in V)
     fh.writelines(f"vt {a:.5f} {b:.5f}{NL}" for a, b in UV)
     fh.write(f"o garment{NL}")
@@ -331,9 +379,9 @@ if __name__ == "__main__":
             axes[r, j].imshow(render(Vg, Fg, CVx, CFx, hide, cam, True))
             axes[r, j].set_title(f"{rn}｜{vn}", fontsize=12.5)
             axes[r, j].axis("off")
-    fig.suptitle(f"z04 {m.SZ}：領子 {len(m.collar_V)} → {len(CV)} 點，整件 {len(V)} 點（引擎上限 4000）。"
+    fig.suptitle(f"{m.CODE} {m.SZ}：領子 {len(m.collar_V)} → {len(CV)} 點，整件 {len(V)} 點（引擎上限 4000）。"
                  f"線＝三角形的邊；上排領子密到變成一片", fontsize=14)
     fig.tight_layout(rect=(0, 0, 1, 0.96))
-    png = m.OUT / f"alt_attach_{m.SZ}{m.TAG}{SUF}.png"
+    png = m.OUT / f"alt_attach_{m.NAME}{m.TAG}{SUF}.png"
     fig.savefig(png, dpi=75)
     print("圖：", png)
