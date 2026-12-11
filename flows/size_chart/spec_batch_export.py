@@ -13,6 +13,7 @@ r"""把 spec_batch.py 照尺寸表縫好的各尺碼匯出給 engine（格式同
         <資料夾>_uv.json（每個面三個角的 UV，面的順序、角的順序和 OBJ 一樣）、_color.png、_normal.png；
         有立體零件的（扣子、帽繩）再加 parts.obj、parts_attach.json。格式見 docs/需求_試穿頁貼圖.md
       --batch _batch_smallbody --betas <.npy> --label 名稱：匯出換過打版身體的那批（2026-12-09，z05／z07 縫在瘦身體上）
+      --scaffold：那批是用 spec_batch.py --betas … --scaffold 縫在架子身體上的（2026-12-10，scaffold_body.py）
       --only：只匯出這幾件（逗號分隔）；--suffix：代號後面加字，不能有底線（engine 用資料夾名第一個底線前的字當代號；和試穿頁上舊的同一件並排比較，不蓋掉舊的）
 輸出：output/physics_export/size_chart/<代號>_<名稱>/；給了 VTO_PROJ 就複製到 garment/meshes/neutral/，
       並把這些衣服加進 Complete_System/garments.json（同代號的先拿掉再加，可重跑）
@@ -127,10 +128,11 @@ def shoulder_top(b):
     return float(top), float(b[band & (b[:, 1] > top - 0.03), 2].mean())
 
 
-def main(vto=None, only=None, suffix="", textures=False, batch=None, betas=None, label=None):
+def main(vto=None, only=None, suffix="", textures=False, batch=None, betas=None, label=None, scaffold=False):
     """batch：spec_batch 的輸出資料夾名（預設 _batch）；betas：那批打版用的身體形狀 .npy（spec_batch.py --betas）。
     給了 betas：衣服是縫在那個身體上的，匯出時先換成那個身體的座標，再平移 (y, z) 讓它的肩頂對上 β=0 身體的肩頂
-    （engine 讀 neutral 衣服時假設是縫在 β=0 身體上、只照肩頂平移到使用者身體），固定點和穿模檢查也用那個身體。"""
+    （engine 讀 neutral 衣服時假設是縫在 β=0 身體上、只照肩頂平移到使用者身體），固定點和穿模檢查也用那個身體。
+    scaffold：那批是縫在架子身體上（spec_batch.py --betas … --scaffold，scaffold_body.py）。"""
     global BATCH
     if batch:
         BATCH = BATCH.parent / batch
@@ -139,7 +141,11 @@ def main(vto=None, only=None, suffix="", textures=False, batch=None, betas=None,
     shift = np.zeros(3)
     if betas is not None:
         bv0 = bv
-        bv, bf, weights = smplx_body.make_body("neutral", np.load(betas))
+        if scaffold:
+            from scaffold_body import make_scaffold
+            bv, bf, weights = make_scaffold("neutral", np.load(betas))
+        else:
+            bv, bf, weights = smplx_body.make_body("neutral", np.load(betas))
         lift = float(-bv[:, 1].min())                     # 縫的時候是這個身體腳底在 0
         (y0, z0), (y1, z1) = shoulder_top(bv0), shoulder_top(bv)
         shift = np.array([0.0, y0 - y1, z0 - z1])
@@ -169,7 +175,8 @@ def main(vto=None, only=None, suffix="", textures=False, batch=None, betas=None,
             (dst / f"{folder}_pins.json").write_text(json.dumps({
                 "units": "m", "up_axis": "+y", "front_axis": "+z",
                 "coordinates": "SMPL-X 原始座標（neutral、θ=0、β 全 0，和 engine 的身體相同，不用再平移對齊）" if betas is None else
-                    "縫在較瘦的 SMPL-X 身體（neutral、θ=0、betas 見 note）上，已平移到肩頂對上 β=0 身體",
+                    ("縫在架子身體（很瘦的 SMPL-X 軀幹＋β=0 的肩膀和手臂，betas 見 note）上，已平移到肩頂對上 β=0 身體" if scaffold else
+                     "縫在較瘦的 SMPL-X 身體（neutral、θ=0、betas 見 note）上，已平移到肩頂對上 β=0 身體"),
                 "pose": "T-pose（SMPL-X θ=0）",
                 "n_vertices": int(len(xm)), "n_faces": int(len(f)), "has_uv": bool(tex_note and tex_note.startswith("縫線")), "resolution_cm": rec.get("頂點間距cm", RESOLUTION),
                 "pins": {"neck_shoulder_band": band, **({"hood": hood} if hood else {})},
@@ -212,8 +219,11 @@ if __name__ == "__main__":
             i = args.index(k)
             opt[k] = args[i + 1]
             del args[i:i + 2]
+    scaffold = "--scaffold" in args
+    if scaffold:
+        args.remove("--scaffold")
     tex = "--textures" in args
     if tex:
         args.remove("--textures")
     main(*args, only=set(opt["--only"].split(",")) if "--only" in opt else None, suffix=opt.get("--suffix", ""), textures=tex,
-         batch=opt.get("--batch"), betas=opt.get("--betas"), label=opt.get("--label"))
+         batch=opt.get("--batch"), betas=opt.get("--betas"), label=opt.get("--label"), scaffold=scaffold)

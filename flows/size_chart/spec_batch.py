@@ -512,18 +512,23 @@ BETAS_SCALE_FIELDS = {"bust", "underbust", "bust_points", "waist", "waist_back_w
                       "bum_points", "back_width", "shoulder_w", "leg_circ"}
 
 
-def prepare_betas_body(betas_path, gender="neutral"):
+def prepare_betas_body(betas_path, gender="neutral", scaffold=False):
     """換打版身體（2026-12-09）：SMPL-X 加上 betas（.npy）做出的身體，取代 β 全 0 的中性身體。
     尺寸檔照「同一套量法的比例」換算：新欄位 ＝ 現在用的 mean_all 欄位 × 新身體量測 ／ β=0 身體量測
     （measure_body.FIELD_FROM 決定每個欄位跟哪個量測走；角度類照舊）。
     用途：尺寸表比 β=0 身體還小的合身款（z05、z07），縫在 β=0 身體上一定被撐開，量不到尺寸表。
+    scaffold：用「瘦軀幹＋β=0 肩膀手臂」的架子身體（scaffold_body.py，2026-12-10，落肩款肩寬才推得出去）。
     回傳 (腳底在 0 的 obj, 尺寸檔, 往上移了多少公尺)，跟 prepare_smplx_body 一樣。"""
     import measure_body as mb
     import smplx_body
     betas = np.load(betas_path)
     feet0, yml0, _ = prepare_smplx_body(gender)          # β=0 身體和它的尺寸檔（換算的基準）
     v0, f0, _ = smplx_body.make_body(gender)
-    v, f, _ = smplx_body.make_body(gender, betas)
+    if scaffold:
+        from scaffold_body import make_scaffold
+        v, f, _ = make_scaffold(gender, betas)
+    else:
+        v, f, _ = smplx_body.make_body(gender, betas)
     m0, m1 = mb.measure(v0 * 100, f0), mb.measure(v * 100, f)
     base = yaml.safe_load(Path(yml0).read_text())
     for field, val in list(base["body"].items()):
@@ -560,12 +565,15 @@ def main(*args):
             i = args.index(k)
             opt[k] = args[i + 1]
             del args[i:i + 2]
+    scaffold = "--scaffold" in args  # 和 --betas 一起用：瘦軀幹＋β=0 肩膀手臂的架子身體
+    if scaffold:
+        args.remove("--scaffold")
     if "--out" in opt:
         OUT = OUT.parent / opt["--out"]
     sizes = opt["--sizes"].split(",") if "--sizes" in opt else None
     sp.dm.ensure_system_json()
     if "--betas" in opt:
-        body_obj, body_yaml, _ = prepare_betas_body(str(Path(opt["--betas"]).resolve()))
+        body_obj, body_yaml, _ = prepare_betas_body(str(Path(opt["--betas"]).resolve()), scaffold=scaffold)
     else:
         body_obj, body_yaml, _ = prepare_smplx_body("neutral")
     for gid in (args or TEMPLATES):
