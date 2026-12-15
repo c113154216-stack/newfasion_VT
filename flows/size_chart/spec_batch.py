@@ -244,7 +244,18 @@ def choose_drop(design, target_shoulder, sw0, base, extra=None):
 DROP_MARGIN_CM = 3.0  # 尺寸表肩寬比預設版片肩寬多這麼多，才當落肩款處理
 
 
-def keep_neck_width(u0, body_extra):
+GRADE_STEP_CHEST = 2.0  # 一般上衣每差一碼，平放胸寬差約 2 cm（胸圍 4 cm）
+GRADE_PER_SIZE = {"neck_cm": 0.6, "armscye_cm": 0.5}  # 每差一碼：領口寬、打版身體袖籠深各加多少 cm（一般針織上衣放碼的常見值）
+
+
+def grade_for(chest, chest_base):
+    """放碼量（2026-12-15）：這個尺碼的胸寬比基準尺碼大多少，就照一般放碼規則估領口寬、袖籠深要加多少。
+    尺寸表沒給這些部位，品牌的放碼規則也拿不到，所以是估的；基準尺碼（胸寬＝chest_base）不變。"""
+    steps = (chest - chest_base) / GRADE_STEP_CHEST
+    return {k: v * steps for k, v in GRADE_PER_SIZE.items()}
+
+
+def keep_neck_width(u0, body_extra, extra_cm=0.0):
     """打版用身體改過（body_extra）時，collar.width 要換成多少，領口寬（公分）才和原本身體上一樣。
     GarmentCode（bodice.add_collars）：領口寬 ＝ 頸寬 ＋ collar.width ×（袖子平衡寬 − 2 − 頸寬）（collar.width ≥ 0），
     袖子平衡寬跟著打版用身體的肩寬走。落肩款把肩寬改大（z04 M 34.5 → 59），同一個 collar.width 的領口就被撐寬 4～6 cm
@@ -252,9 +263,9 @@ def keep_neck_width(u0, body_extra):
     def width(body, u):
         lo, hi = body["neck_w"], body["_base_sleeve_balance"] - 2
         return lo + u * (hi - lo) if u >= 0 else lo * (1 + u)
-    if not body_extra:
+    if not body_extra and not extra_cm:
         return u0
-    want = width(sp.BASE_BODY, u0)
+    want = width(sp.BASE_BODY, u0) + extra_cm  # extra_cm：放碼（grade）時領口寬多加的公分
     body = copy.deepcopy(sp.BASE_BODY)
     for k, v in body_extra.items():
         body[k] = v
@@ -275,7 +286,7 @@ def keep_neck_depth(design, body_extra):
         return set_neck_depth_cm(design, body, MetaGarment, design["_neck_target_cm"])
 
 
-def fit2(target, template, drop_class=False):
+def fit2(target, template, drop_class=False, grade=None):
     """在 2D 版片上把胸寬、衣長、袖長、下襬圍、肩寬修到差 0.2 cm 內。
     drop_class：判定是落肩款時，上衣換成落肩版型 DropShoulderShirt（drop_shoulder.py，肩點可以比胸寬更外面）。
     下襬圍 ＝ 下襬外擴 shirt.flare × 胸圍方向的寬度，所以 flare 跟著胸寬一起修。
@@ -285,6 +296,9 @@ def fit2(target, template, drop_class=False):
       推不到時把打版用身體的 back_width 改成胸圍÷2：GarmentCode 的側縫偏後、後片比較窄，肩點最遠只到後片邊緣；
       側縫移到正側邊後片變寬，能多推 2.4～2.8 cm（z06 全部到尺寸表 0.5 內）。肩寬比胸寬還大的（z04）還是推不到。
     袖山抽皺：落肩 RUFFLE_DROP、一般肩 RUFFLE_REGULAR（AI 給的 1.11～1.18 會讓肩點附近被縫線拉皺）。
+    grade：放碼（2026-12-15），{"neck_cm": 領口寬多加幾 cm, "armscye_cm": 打版身體袖籠深多加幾 cm}，None＝不放碼。
+      尺寸表只給胸寬、衣長、袖長、肩寬，領口寬、袖籠深、袖子粗細照一般放碼規則估（見 grade_for）；
+      袖子接在袖籠上，袖籠深變大，袖子上臂、袖口就跟著變粗。
     回傳 (design, 量到, 參數, 打版用身體的修改)。"""
     design = copy.deepcopy(template)
     neck_u0 = float(design["collar"]["width"]["v"])  # 領口寬參數（在原本身體上的意思）
@@ -299,6 +313,9 @@ def fit2(target, template, drop_class=False):
         design["waistband"]["width"]["v"] = rib["height_cm"] / sp.BASE_BODY.params["hips_line"]
         design["waistband"]["height"]["v"] = 0
     body_extra = {}
+    neck_cm = (grade or {}).get("neck_cm", 0.0)
+    if (grade or {}).get("armscye_cm"):
+        body_extra["armscye_depth"] = sp.BASE_BODY.params["armscye_depth"] + grade["armscye_cm"]
     if "shoulder" in target:
         sw0 = sp.BASE_BODY.params["shoulder_w"]
         base = sp.measure(sp.build(design, {}))["shoulder"]
@@ -318,7 +335,7 @@ def fit2(target, template, drop_class=False):
             if incl is not None:
                 body_extra["shoulder_incl"] = incl
                 body_extra["shoulder_w"] = sw
-    design["collar"]["width"]["v"] = keep_neck_width(neck_u0, body_extra)
+    design["collar"]["width"]["v"] = keep_neck_width(neck_u0, body_extra, neck_cm)
     keep_neck_depth(design, body_extra)
     good_sw = sp.BASE_BODY.params["shoulder_w"]
     cap = None  # 肩寬推到畫不出來的位置後，記住畫得出來的最大打版用肩寬
@@ -328,7 +345,7 @@ def fit2(target, template, drop_class=False):
             design["shirt"]["flare"]["v"] = target["hem"] / (design["shirt"]["width"]["v"] * bust)
         if cap is not None and "shoulder_w" in body_extra:
             body_extra["shoulder_w"] = min(body_extra["shoulder_w"], cap)
-        design["collar"]["width"]["v"] = keep_neck_width(neck_u0, body_extra)  # 2026-12-01：領口寬不跟著打版肩寬變
+        design["collar"]["width"]["v"] = keep_neck_width(neck_u0, body_extra, neck_cm)  # 2026-12-01：領口寬不跟著打版肩寬變
         try:
             pat = sp.build(design, body_extra)
         except AssertionError:
@@ -359,7 +376,7 @@ def fit2(target, template, drop_class=False):
             body_extra["shoulder_w"] -= diff["shoulder"]
     if "shoulder_w" in body_extra:
         body_extra["shoulder_w"] = good_sw
-    design["collar"]["width"]["v"] = keep_neck_width(neck_u0, body_extra)
+    design["collar"]["width"]["v"] = keep_neck_width(neck_u0, body_extra, neck_cm)
     keep_neck_depth(design, body_extra)  # 2026-12-02：領深也不跟著打版身體變（迴圈裡的肩寬修正很小，只在前後各算一次）
     params = {"shirt.width": design["shirt"]["width"]["v"], "shirt.length": design["shirt"]["length"]["v"],
               "shirt.flare": design["shirt"]["flare"]["v"], "sleeve.length": design["sleeve"]["length"]["v"],
@@ -376,19 +393,26 @@ def pack_mesh(x, f):
             "nv": int(len(x)), "nf": int(len(f))}
 
 
-def run(gid, body_obj, body_yaml, drop=None, sizes=None):
+def run(gid, body_obj, body_yaml, drop=None, sizes=None, grade=False):
     """照尺寸表做這件的每個尺碼：在 2D 版片上對準尺寸表，縫一次，量 3D 記下來（不再用 3D 的差回頭修版片）。
     drop：落肩款什麼時候換成落肩版型 DropShoulderShirt
       None ＝ 不換（2026-11-25 以前的做法）
       "a"  ＝ 先用 Shirt，肩寬推不到尺寸表（差超過 0.5）才換
       "b"  ＝ 判定是落肩款就換
-    sizes：只做這些尺碼（None＝全部）"""
+    sizes：只做這些尺碼（None＝全部）
+    grade：放碼（2026-12-15）。尺寸表中間那一碼當基準，其他尺碼照胸寬差估領口寬、袖籠深（grade_for）"""
     info = json.loads((DATA / gid / "尺寸.json").read_text(encoding="utf-8"))
     sp.BASE_BODY = BodyParameters(str(body_yaml))
     bv, bf = igl.read_triangle_mesh(str(body_obj))
     body_mesh = (bv * 100, bf)
     template = template_for(gid, sp.BASE_BODY)
     keys = dict(sp.KEYS, **{"すそ周り": "hem"})
+    chest_base = None
+    if grade:
+        ci = [i for i, c in enumerate(info["cols"]) if keys.get(c) == "chest"]
+        chests = [table_value(info["cols"][ci[0]], v[ci[0]]) for v in info["sizes"].values()] if ci else []
+        chests = [c for c in chests if c is not None]
+        chest_base = chests[(len(chests) - 1) // 2] if chests else None
     for size, vals in info["sizes"].items():
         if sizes and size not in sizes:
             continue
@@ -404,11 +428,12 @@ def run(gid, body_obj, body_yaml, drop=None, sizes=None):
         bust = sp.BASE_BODY.params["bust"]
         dst.mkdir(parents=True, exist_ok=True)
         skip = dst / "跳過.json"
+        g = grade_for(target["chest"], chest_base) if chest_base is not None and "chest" in target else None
         try:
             with contextlib.redirect_stdout(io.StringIO()):
-                design, m2d, params, body_extra = fit2(target, template, drop_class=(drop == "b"))
+                design, m2d, params, body_extra = fit2(target, template, drop_class=(drop == "b"), grade=g)
                 if drop == "a" and "shoulder" in target and m2d["shoulder"] < target["shoulder"] - 0.5:
-                    design, m2d, params, body_extra = fit2(target, template, drop_class=True)
+                    design, m2d, params, body_extra = fit2(target, template, drop_class=True, grade=g)
         except AssertionError:
             # 照尺寸表畫不出版片（衣服太小：衣身窄到袖籠塞不進肩角，GarmentCode 報錯）→ 沒有結果可用，
             # 記下來跳過這個尺碼，繼續做下一個。只寫 跳過.json、不寫 量測.json，出圖、匯出、總表都會自動略過；
@@ -449,6 +474,8 @@ def run(gid, body_obj, body_yaml, drop=None, sizes=None):
                "上衣版型": design["meta"]["upper"]["v"], "再縫每次的肩角壓縮": sq,
                "照尺寸表的欄位": sorted(target), "量測點": lm, "頂點數": int(len(x)), "頂點間距cm": round(res, 2), "尖角攤平": unf,
                "秒": round(time.time() - t)}
+        if g:
+            rec["放碼"] = {"基準胸寬": chest_base, **{k: round(v, 2) for k, v in g.items()}}
         if "shoulder" in target and abs(m2d["shoulder"] - target["shoulder"]) > 1.0:
             rec["2D 推不到"] = f"肩寬最多推到 {m2d['shoulder']:.1f}（尺寸表 {target['shoulder']}）"
         if "chest" in target and target["chest"] * 2 < bust:
@@ -568,6 +595,9 @@ def main(*args):
     scaffold = "--scaffold" in args  # 和 --betas 一起用：瘦軀幹＋β=0 肩膀手臂的架子身體
     if scaffold:
         args.remove("--scaffold")
+    grade = "--grade" in args  # 放碼：領口寬、袖籠深（袖子粗細）跟著尺碼變（grade_for）
+    if grade:
+        args.remove("--grade")
     if "--out" in opt:
         OUT = OUT.parent / opt["--out"]
     sizes = opt["--sizes"].split(",") if "--sizes" in opt else None
@@ -577,7 +607,7 @@ def main(*args):
     else:
         body_obj, body_yaml, _ = prepare_smplx_body("neutral")
     for gid in (args or TEMPLATES):
-        run(gid, body_obj, body_yaml, drop=opt.get("--drop"), sizes=sizes)
+        run(gid, body_obj, body_yaml, drop=opt.get("--drop"), sizes=sizes, grade=grade)
 
 
 if __name__ == "__main__":

@@ -25,6 +25,8 @@
 | `spec_batch.py` | 整批：7 件網路衣服、每個尺碼打版＋縫合＋量 3D | `_batch/<代號>/<尺碼>/`（`.obj`、`量測.json`） |
 | `spec_measure.py` | 3D 量測點（肩點、肩頸點）和精確布面距離，`spec_batch.py` 用 | — |
 | `scaffold_body.py` | 縫衣服用的架子身體：瘦軀幹＋β=0 肩膀手臂（`--betas … --scaffold`） | — |
+| `spec_fix.py` | 縫好的衣服直接改網格，把尺寸表欄位補到 ±0（三角形不動，只搬點） | `<批次>_fix/<代號>/<尺碼>/`（格式同 `spec_batch`，可直接匯出） |
+| `experiments/z03_drop_grade.py` | z03（尺寸表沒肩寬）補估計肩寬「肩幅＝身幅」，落肩＋放碼重縫 | `_batch_grade/z03/` |
 | `drop_shoulder.py` | 落肩版型 `DropShoulderShirt`（GarmentCode 原本的檔案沒改，import 時註冊進 MetaGarment） | — |
 | `experiments/drop_compare.py` | 舊做法（Shirt）和落肩版型的對照表 | `對照表.json` |
 | `spec_batch_figure.py`、`spec_batch_export.py` | 整批出圖、匯出給 engine 和試穿頁 | |
@@ -58,6 +60,25 @@ set DROP_ARMHOLE_SCALE=1.2
 換架子身體後 z06 肩寬 −0.2～−0.6、袖長 −0.7～+0.2，z07 照舊，布都沒被拉長（`scaffold_body.py` 開頭有說明）。
 `betas_very_thin.npy`：很瘦身體的 8 個 betas（胸圍 69、腰 52.8、臀 74.1，身高 172），路徑要給絕對路徑（spec_to_pattern 會切換工作目錄）。
 架子身體上 z06 的頸肩固定點只剩 0～4 個（領口離細脖子超過 1 cm），engine 試穿 z06 M（0 個）領口還在脖子上、沒有滑掉。
+
+放碼＋直接改到尺寸表（2026-12-15，試穿頁代號尾巴 `gr`）：
+
+```bash
+set DROP_ARMHOLE_SCALE=1.2
+.venv\Scripts\python flows\size_chart\spec_batch.py z01_帽T z02_襯衫 z04_POLO z05_開襟衫 z06_長袖T z07_U領長袖T --drop b --out _batch_grade --betas C:/Users/User/Desktop/newfashion_VT/flows/size_chart/betas_very_thin.npy --scaffold --grade
+.venv\Scripts\python flows\size_chart\experiments\z03_drop_grade.py
+.venv\Scripts\python flows\size_chart\spec_fix.py --batch _batch_grade
+.venv\Scripts\python flows\size_chart\spec_batch_export.py C:/Users/User/Desktop/VTO_PROJ --batch _batch_grade_fix --betas C:/Users/User/Desktop/newfashion_VT/flows/size_chart/betas_very_thin.npy --scaffold --suffix gr --label 放碼＋照尺寸表
+```
+
+- `--grade`（放碼）：尺寸表只給胸寬、肩寬、衣長、袖長，以前領口寬、袖籠深、袖子粗細每個尺碼都一樣。現在尺寸表中間那一碼當基準，
+  每差一碼（平放胸寬差 2 cm）領口寬 +0.6、打版身體袖籠深 +0.5 cm（袖子接在袖籠上，上臂、袖口跟著變粗），是一般針織上衣放碼的常見值，
+  不是品牌的真實數字（`spec_batch.grade_for`）。z06 縫好量：上臂一圈 XXS→L 33.6→37.8（沒放碼 35.0～35.9 沒規律），領口一圈 46.4→50.4。
+- `spec_fix.py`：縫好的 3D 和尺寸表差 ±1 cm 左右（布皺、被身體壓），engine 把匯出時的邊長當布原長，所以直接改網格補到 ±0。
+  每個欄位只沿一個方向、只動一個區域（見程式開頭），領口、袖口、袖子粗細不動。25 件改完：翻面 0、穿模 ≤0.22%（z05 0.4～0.6%）、
+  95% 的邊變化 ≤3.3%（z05 7.5～8%：胸要縮 3～4 cm，最長一條邊 +31%）。開襟量法（胸寬＝胸線那段布長 ÷ 2）只給 z05，
+  其他件會被縫線附近的斷點誤判成開襟。
+- z03 尺寸表沒有肩寬，照片是落肩：估「肩幅＝身幅」（M 68，試過 62／68／74，68 最像），只寫在暫存複本，不改資料檔。
 
 單件、單尺碼：
 
