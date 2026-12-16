@@ -16,7 +16,7 @@ r"""把 spec_batch.py 照尺寸表縫好的各尺碼匯出給 engine（格式同
       --scaffold：那批是用 spec_batch.py --betas … --scaffold 縫在架子身體上的（2026-12-10，scaffold_body.py）
       --only：只匯出這幾件（逗號分隔）；--suffix：代號後面加字，不能有底線（engine 用資料夾名第一個底線前的字當代號；和試穿頁上舊的同一件並排比較，不蓋掉舊的）
 輸出：output/physics_export/size_chart/<代號>_<名稱>/；給了 VTO_PROJ 就複製到 garment/meshes/neutral/，
-      並把這些衣服加進 Complete_System/garments.json（同代號的先拿掉再加，可重跑）
+      並把這些衣服加進 Complete_System/garments.json（同代號的原地換掉，可重跑）
 """
 import json
 import shutil
@@ -230,8 +230,8 @@ def main(vto=None, only=None, suffix="", textures=False, batch=None, betas=None,
             shutil.copytree(src, dst)
         gpath = vto / "Complete_System" / "garments.json"
         garments = json.loads(gpath.read_text(encoding="utf-8"))
-        codes = {e["code"] for e in entries}
-        garments = [g for g in garments if g["code"] not in codes] + entries
+        new = {e["code"]: e for e in entries}  # 同代號的原地換掉（順序不變），新代號加在最後
+        garments = [new.pop(g["code"], g) for g in garments] + list(new.values())
         gpath.write_text(json.dumps(garments, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         print(f"複製 {len(entries)} 件到 {neutral}，試穿清單共 {len(garments)} 件", flush=True)
 

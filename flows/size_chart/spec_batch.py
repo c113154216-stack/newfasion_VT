@@ -164,7 +164,23 @@ def code(gid):
 
 # 下襬羅紋（收緊）：GarmentCode 的腰帶（meta.wb＝StraightWB）直接縫在上衣下襬，腰帶比衣身短，縫的時候衣身被抽縐收進去。
 # 高度 cm；ratio＝羅紋一圈 ÷ 衣服胸圍（帽 T 常見 0.85）；最少到身體臀圍，不然會被身體撐開。尺寸表的衣長包含羅紋。
-HEM_RIB = {"z01_帽T": {"height_cm": 6.0, "ratio": 0.85}}
+HEM_RIB = {
+    "z01_帽T": {"height_cm": 6.0, "ratio": 0.85},
+    # 2026-12-16 照商品照補（高度是目測，商品頁沒寫）：z03 繭型針織下襬收、z04 針織 POLO 寬羅紋
+    "z03_針織衫": {"height_cm": 8.0, "ratio": 0.85},
+    "z04_POLO": {"height_cm": 7.0, "ratio": 0.9},
+}
+# 袖口（2026-12-16，照商品照）：AI 給的袖口都是 CuffBand 約 5 cm、袖子收 1.7 倍，和照片不一定一樣。
+# len_cm＝羅紋高度（cm，None＝沒有袖口布、直接收邊）、ruffle＝袖子末端一圈 ÷ 袖口一圈（越大縮口越明顯，1＝不收）、
+# end_width＝袖子末端寬 ÷ 袖籠寬（GarmentCode sleeve.end_width；AI 給的 7 件都是 0.89～0.94＝幾乎直筒，袖子末端一圈 39～47 cm，
+# 縮口全靠袖口布收；照片是窄袖的要讓袖子本身往下收窄）。尺寸表的袖長包含袖口（spec_to_pattern.measure 加上袖口片高度）。
+# M 打版量（架子身體）：z03 袖口一圈 19.9、z04 24.4、z05 約 25、z07 袖子末端約 22。
+CUFF = {
+    "z03_針織衫": {"len_cm": 12.0, "ruffle": 2.0},                     # 袖子很蓬、長羅紋把它收住
+    "z04_POLO": {"len_cm": 7.0, "ruffle": 1.6},
+    "z05_開襟衫": {"len_cm": 3.0, "ruffle": 1.1, "end_width": 0.55},   # 窄袖、窄羅紋、幾乎不收
+    "z07_U領長袖T": {"len_cm": None, "end_width": 0.5},                # 合身窄袖、袖口直接收邊（AI 多給了縮口袖口布）
+}
 
 
 def template_for(gid, body):
@@ -174,6 +190,18 @@ def template_for(gid, body):
     if gid in HEM_RIB:
         design["meta"]["wb"]["v"] = "StraightWB"
         design["_hem_rib"] = dict(HEM_RIB[gid])  # fit2 照胸寬算羅紋一圈多長（GarmentCode 不看這個鍵）
+    if gid in CUFF:
+        c = CUFF[gid]
+        cuff = design["sleeve"]["cuff"]
+        if c["len_cm"] is None:
+            cuff["type"]["v"] = None
+            cuff["top_ruffle"]["v"] = 1.0
+        else:
+            cuff["type"]["v"] = "CuffBand"
+            cuff["cuff_len"]["v"] = c["len_cm"] / body["arm_length"]  # GarmentCode：袖口高 ＝ cuff_len × 手臂長
+            cuff["top_ruffle"]["v"] = c["ruffle"]
+        if "end_width" in c:
+            design["sleeve"]["end_width"]["v"] = c["end_width"]
     with contextlib.redirect_stdout(io.StringIO()):
         info = fix_neck_depth(design, body, MetaGarment)
     if info:  # 領深的目標（cm，原本身體上）：打版身體改過時要在新身體上重算參數（keep_neck_depth）

@@ -106,10 +106,13 @@ OPEN_GARMENTS = {"z05"}  # 前面真的開著的款（開襟衫）
 CUR_OPEN = False
 
 
-def measure(x, f, seg, lm):
+def measure(x, f, seg, lm, ap=None):
+    """ap：腋下高度（cm）。給了就用它（fix 第一輪量到後固定住）：腋下＝靠近衣身的袖子最低點，改胸寬會左右推袖子，
+    「靠近衣身」的點換了一個，腋下就跳 0.45 cm、量胸的高度跟著跳，胸寬來回震盪（2026-12-16 z04 S：56.35／55.65 交替）。"""
     torso = np.array(["torso" in s for s in seg]); sl = np.array(["sleeve" in s or "cuff" in s for s in seg])
-    near = sl & (np.abs(x[:, 0]) < np.abs(x[torso, 0]).max() + 4)
-    ap = float(x[near, 1].min())
+    if ap is None:
+        near = sl & (np.abs(x[:, 0]) < np.abs(x[torso, 0]).max() + 4)
+        ap = float(x[near, 1].min())
     band = torso & (np.abs(x[:, 1] - (ap - 2.5)) < 1.0)
     p = x[band][:, [0, 2]]
     segn = np.asarray(seg); st = np.char.startswith(segn, "stitch")
@@ -132,9 +135,10 @@ def measure(x, f, seg, lm):
 
 
 def fix(x, f, seg, lm, table, g, fields):
-    x = x.copy(); log = []
+    x = x.copy(); log = []; ap0 = None
     for it in range(ITERS):
-        m, cuffs, ap, ctr, hw = measure(x, f, seg, lm)
+        m, cuffs, ap, ctr, hw = measure(x, f, seg, lm, ap0)
+        ap0 = ap
         log.append({k: round(v, 2) for k, v in m.items()})
         if "length" in fields:
             d = table["length"] - m["length"]
@@ -172,7 +176,7 @@ def fix(x, f, seg, lm, table, g, fields):
             t = g == 0
             x[t, 0] += (k - 1) * (x[t, 0] - c[0]) * w[t]
             x[t, 2] += (k - 1) * (x[t, 2] - c[1]) * w[t]
-    m, _, _, _, _ = measure(x, f, seg, lm); log.append({k: round(v, 2) for k, v in m.items()})
+    m, _, _, _, _ = measure(x, f, seg, lm, ap0); log.append({k: round(v, 2) for k, v in m.items()})
     return x, m, log
 
 
