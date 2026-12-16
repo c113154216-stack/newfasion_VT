@@ -127,27 +127,20 @@ def sew_finish(x, f, box, folder, name, body_mesh, squeeze=None):
 
 
 NAMES = {"chest": "胸寬", "shoulder": "肩寬", "length": "衣長", "sleeve": "袖長", "hem": "下襬圍"}
-CHEST_BELOW_ARMPIT = 2.5
 
 
 def girth(pts):
-    """一圈點（xz 平面）的周長，用凸包（平放量的是外圍，凹進去的皺褶不算）。"""
+    """一圈點（xz 平面）的周長，用凸包（凹進去的皺褶不算）。2026-12-16 起胸寬改用 spec_measure.chest（布長），這裡只留給舊程式。"""
     return float(ConvexHull(pts).area) if len(pts) >= 3 else float("nan")
 
 
 def measure_3d(x, f, seg, lm):
     """縫好的衣服（cm、腳底在 0、T-pose）量尺寸表的幾個欄位。seg：每個頂點的版片名稱；lm：spec_measure.landmarks()。"""
     seg = np.asarray(seg)
-    torso = np.array(["torso" in s for s in seg])
-    sleeve = np.array(["sleeve" in s or "cuff" in s for s in seg])
     out = {}
-    # 腋下：袖子靠身體那一端最低的點
-    near = sleeve & (np.abs(x[:, 0]) < np.abs(x[torso, 0]).max() + 4)
-    armpit = x[near, 1].min() if near.any() else x[torso, 1].max() - 20
-    y0 = armpit - CHEST_BELOW_ARMPIT
-    band = torso & (np.abs(x[:, 1] - y0) < 1.0)
-    out["chest"] = girth(x[band][:, [0, 2]]) / 2
-    out["length"] = smeas.length(x, f, seg, lm)
+    # 胸寬：腋下往下 1 cm、布實際繞的長度 ÷ 2（2026-12-16 前：腋下往下 2.5 cm 的凸包，皺褶不算）
+    out["chest"] = smeas.chest(x, f, seg)[0]
+    out["length"] = smeas.length(x, f, seg, lm)  # 後領中心到下襬（2026-12-16 前從肩頸點）
     out["shoulder"] = smeas.shoulder(x, f, seg, lm)
     out["sleeve"] = smeas.sleeve(x, f, seg, lm)
     loops = igl.all_boundary_loop(f)

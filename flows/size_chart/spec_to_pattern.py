@@ -36,6 +36,7 @@ ROOT = dm.REPO
 TEMPLATE = ROOT / "output" / "physics_export" / "neutral" / "i10_red_crew_long_sleeve_tee" / "design_used.yaml"
 KEYS = {"身幅": "chest", "肩幅": "shoulder", "着丈": "length", "総丈": "length", "そで丈": "sleeve"}
 TOL = 0.2  # cm
+CHEST_BELOW_ARMPIT = 1.0  # 胸寬量在腋下往下多少 cm（和 spec_measure 一樣）
 ROUNDS = 8
 
 
@@ -71,15 +72,34 @@ def width_at(edges, y0):
 
 
 def measure(pattern):
-    """在 2D 版片上量（cm）：胸寬（平放一半）、肩寬、衣長（後片肩頸點到下襬）、袖長（肩點到袖口）。"""
+    """在 2D 版片上量（cm）：胸寬（平放一半）、肩寬、衣長（後領中心到下襬）、袖長（肩點到袖口）。
+    2026-12-16 改：衣長從肩頸點改成後領中心（ZOZO 着丈、NET 衣長的量法），胸寬從版片高度 55% 改成腋下往下 1 cm。"""
     panels = pattern["panels"]
     pts = {n: sample_panel(p)[0] for n, p in panels.items()}
     torso = [n for n in panels if "torso" in n]
-    # 胸寬：在腋下（版片高度 55%，袖籠下方）橫切每片軀幹版片的寬度，加總÷2
-    chest = sum(width_at(sample_panel(panels[n])[1], 0.55 * np.ptp(pts[n][:, 1]) + pts[n][:, 1].min())
-                for n in torso) / 2
+
+    def armpit_y(p):  # 袖籠那條邊的下端
+        v = np.asarray(p["vertices"], float)
+        ends = [i for e in p["edges"] if str(e.get("label", "")).endswith("armhole") for i in e["endpoints"]]
+        return v[ends, 1].min() if ends else None
+
+    # 胸寬：腋下往下 1 cm（CHEST_BELOW_ARMPIT）橫切每片軀幹版片的寬度，加總÷2；找不到袖籠用版片高度 55%
+    chest = 0.0
+    for n in torso:
+        ay = armpit_y(panels[n])
+        y0 = ay - CHEST_BELOW_ARMPIT if ay is not None else 0.55 * np.ptp(pts[n][:, 1]) + pts[n][:, 1].min()
+        chest += width_at(sample_panel(panels[n])[1], y0)
+    chest /= 2
     back = pts["right_btorso"]
-    length = np.ptp(back[:, 1])
+    # 衣長：後領中心（後片領口那條邊靠中心的一端）到下襬
+    bp0 = panels["right_btorso"]
+    bv0 = np.asarray(bp0["vertices"], float)
+    col = [e["endpoints"] for e in bp0["edges"] if str(e.get("label", "")).endswith("collar")]
+    if col:
+        c = bv0[col[0]]
+        length = c[np.abs(c[:, 0]).argmin(), 1] - back[:, 1].min()
+    else:
+        length = np.ptp(back[:, 1])
     if "wb_back" in panels:  # 下襬羅紋（腰帶）：尺寸表的衣長量到羅紋底
         length += np.ptp(np.asarray(panels["wb_back"]["vertices"], float)[:, 1])
     # 肩點：後片袖籠那條邊（label＝right_armhole）的上端。

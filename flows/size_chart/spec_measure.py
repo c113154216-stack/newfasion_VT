@@ -82,8 +82,34 @@ def shoulder(x, f, seg, lm):
     return surface_dist(x, f, lm["肩點"]["left"], lm["肩點"]["right"], region(f, seg, "btorso"))
 
 
+def back_neck_center(x, f, seg, lm, tol=0.5):
+    """後領中心：後中心縫線（左後片和右後片縫在一起的那條）最上面的點。有帽子、領子的就是帽子／領子縫在後片上的那一點。
+    照縫線找（同時碰到左後片和右後片的面的頂點），不用位置猜：2026-12-16 先試「左右肩頸點正中間 ±0.5 cm 最高的點」，
+    z04 縫好的後中心偏了 0.6 cm，抓到下面 3 cm 的點，衣長量短 3.5 cm。找不到後中心縫線才退回位置猜。"""
+    seg = np.asarray(seg)
+    F = np.asarray(f)
+    lb = np.unique(F[np.any((seg == "left_btorso")[F], axis=1)])
+    rb = np.unique(F[np.any((seg == "right_btorso")[F], axis=1)])
+    seam = np.intersect1d(lb, rb)
+    tokens = [t for v in seam for t in seg[v].split(",") if t.startswith("stitch")]
+    if tokens:
+        # 後中心縫線的編號（同時碰到左右後片的點裡最常見的），再取所有帶這個編號的點（含和領子、帽子縫線交會的那一點）的最高點
+        sid = max(set(tokens), key=tokens.count)
+        cand = np.array([v for v, s in enumerate(seg) if sid in s.split(",")])
+        return int(cand[x[cand, 1].argmax()])
+    bt = np.char.find(seg, "btorso") >= 0
+    vs = np.unique(F[np.any(bt[F], axis=1)])
+    cx = float(np.mean([x[v, 0] for v in lm["肩頸點"].values()]))
+    for t in (tol, 2 * tol, 4 * tol):
+        near = vs[np.abs(x[vs, 0] - cx) < t]
+        if len(near):
+            return int(near[x[near, 1].argmax()])
+    raise ValueError("找不到後領中心")
+
+
 def length(x, f, seg, lm):
-    """衣長：肩頸點 → 後片下襬最近的一點，沿後片布面（等於後片攤平後從肩頸點垂直量到下襬），左右平均。"""
+    """衣長：後領中心 → 後片下襬最近的一點，沿後片布面（等於後片攤平後從後領中心垂直量到下襬）。
+    2026-12-16 前從肩頸點量；尺寸表（ZOZO 的着丈、NET 的衣長）都是從後領中心量，肩頸點比它高 1～2.5 cm，衣服做短了。"""
     seg = np.asarray(seg)
     hem = min(igl.all_boundary_loop(f), key=lambda lp: x[lp, 1].mean())
     back = (np.char.find(seg, "btorso") >= 0) | (seg == "wb_back")  # 有下襬羅紋的，量到羅紋底
@@ -92,7 +118,76 @@ def length(x, f, seg, lm):
     # 開襟衫：下襬、前開口、領口是同一圈布邊（肩頸點也在上面），只取後片最低處往上 5 cm 內的點
     hb = hb[x[hb, 1] < x[back, 1].min() + 5.0]
     mask = region(f, seg, "btorso") | region(f, seg, "wb_back")
-    return float(np.mean([surface_dist(x, f, h, hb, mask).min() for h in lm["肩頸點"].values()]))
+    return float(surface_dist(x, f, back_neck_center(x, f, seg, lm), hb, mask).min())
+
+
+CHEST_BELOW_ARMPIT = 1.0  # 胸寬量在腋下往下多少 cm（2026-12-16 前 2.5）
+
+
+def armpit(x, seg):
+    """腋下高度：袖子靠身體那一端最低的點。"""
+    seg = np.asarray(seg)
+    torso = np.char.find(seg, "torso") >= 0
+    sl = (np.char.find(seg, "sleeve") >= 0) | (np.char.find(seg, "cuff") >= 0)
+    near = sl & (np.abs(x[:, 0]) < np.abs(x[torso, 0]).max() + 4)
+    return float(x[near, 1].min()) if near.any() else float(x[torso, 1].max() - 20)
+
+
+def _chains(segs, tol=0.3):
+    """平面切出來的線段 → 串成折線，回傳每條 (長度, 頭, 尾)。頭尾相距 < tol cm 的兩條再接起來
+    （切到頂點或縫線點時，同一圈常斷成幾段）。"""
+    P = segs.reshape(-1, 3)
+    key = np.round(P / 1e-4).astype(np.int64)
+    _, ids = np.unique(key, axis=0, return_inverse=True)
+    ids = ids.reshape(-1, 2)
+    adj = {}
+    for k, (a, b) in enumerate(ids):
+        if a != b:
+            adj.setdefault(a, []).append((b, k)); adj.setdefault(b, []).append((a, k))
+    used = np.zeros(len(ids), bool)
+    out = []
+    for s in range(len(ids)):
+        if used[s] or ids[s, 0] == ids[s, 1]:
+            continue
+        used[s] = True
+        L = float(np.linalg.norm(segs[s, 0] - segs[s, 1]))
+        ends = []
+        for end in (ids[s, 1], ids[s, 0]):
+            cur = end
+            while True:
+                nxt = [(n, k) for n, k in adj.get(cur, []) if not used[k]]
+                if not nxt:
+                    break
+                n, k = nxt[0]; used[k] = True; L += float(np.linalg.norm(segs[k, 0] - segs[k, 1])); cur = n
+            ends.append(P[np.flatnonzero((ids == cur).ravel())[0]])
+        out.append([L, ends[0], ends[1]])
+    merged = True
+    while merged and len(out) > 1:  # 斷開的段：頭尾很近的接起來
+        merged = False
+        for i in range(len(out)):
+            for j in range(i + 1, len(out)):
+                for a in (1, 2):
+                    for b in (1, 2):
+                        if np.linalg.norm(out[i][a] - out[j][b]) < tol:
+                            out[i] = [out[i][0] + out[j][0], out[i][3 - a], out[j][3 - b]]
+                            del out[j]; merged = True
+                            break
+                    if merged: break
+                if merged: break
+            if merged: break
+    return out
+
+
+def chest(x, f, seg, ap=None, below=CHEST_BELOW_ARMPIT):
+    """胸寬（平放）：腋下往下 below cm 橫切衣身，布實際繞的長度 ÷ 2（皺褶攤平了也算在內）。
+    2026-12-16 前用凸包（從外面包一圈，凹進去的皺褶不算，偏小 0～1.8 cm）。
+    開襟衫切出來是一段不封口的布，一樣是布長 ÷ 2（＝扣起來、前襟對齊平放）。回傳 (胸寬, 量的高度)。"""
+    import trimesh
+    ap = armpit(x, seg) if ap is None else ap
+    y0 = ap - below
+    ss = trimesh.intersections.mesh_plane(trimesh.Trimesh(x, np.asarray(f)[region(f, seg, "torso")], process=False),
+                                          [0, 1, 0], [0, y0, 0])
+    return max(c[0] for c in _chains(ss)) / 2, y0
 
 
 def sleeve(x, f, seg, lm):

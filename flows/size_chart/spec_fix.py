@@ -6,9 +6,10 @@ r"""縫好的衣服直接改到尺寸表（2026-12-15）：量縫好的 3D，差
   衣長：腋下 −5 cm 以下的衣身往下拉長／往上縮（整段等比例）
   肩寬：肩頸點 → 肩點之間往外漸推，袖子整隻平移；衣身只動腋下 −4 以上
   袖長：過了袖籠以後沿手臂方向拉長，左右各算
-  胸寬：胸線（腋下 −2.5）那一帶的衣身前後左右等比例收放，往上 5 cm、往下 15 cm 漸變到不動；袖子只跟著側縫平移
+  胸寬：胸線（腋下 −1）那一帶的衣身前後左右等比例收放，往上 11 cm、往下 15 cm 漸變到不動；袖子只跟著側縫平移
   下襬圍：下襬往上 12 cm 內的衣身前後左右等比例收放
-量法和 spec_batch.measure_3d 一樣（照實量）；開襟款（OPEN_GARMENTS）胸寬＝胸線那段布長 ÷ 2，不用凸包。
+量法和 spec_batch.measure_3d 一樣（照實量，spec_measure）：衣長從後領中心量、胸寬＝腋下往下 1 cm 布實際繞的長度 ÷ 2
+（2026-12-16 改，照 ZOZO／NET 尺寸表的量法；之前衣長從肩頸點、胸寬用腋下 2.5 cm 的凸包，開襟款才用布長）。
 領口、袖口、袖子粗細不會被改到（放碼 --grade 做出來的尺碼差異會留著）。
 
 跑法（在 newfashion_VT 根目錄，先跑過 spec_batch.py）：
@@ -24,7 +25,6 @@ from pathlib import Path
 
 import igl
 import numpy as np
-import trimesh
 from scipy.spatial import ConvexHull
 
 HERE = Path(__file__).resolve().parent
@@ -35,34 +35,10 @@ R = HERE.parents[1]
 SP = R / "output" / "spec_to_pattern"
 ORDER = ["XXS", "XS", "S", "M", "L", "XL", "2XL", "XXL"]
 ITERS = 5
+# 胸寬修正往上漸變到不動的距離（cm，從量的那一圈 +1 起算）。T-pose 的袖子是橫的，太短（12-16 先試 2.5）會讓袖子下半跟著收、
+# 上半不動，整隻袖子被剪切，單條邊最多變 20%；拉長到 10，剪切分散到整個袖子高度
+CHEST_TAPER_UP = 10.0
 B0 = R / "output" / "physics_export" / "_bodies" / "smplx_neutral_theta0_feet0.obj"
-
-
-def loops_from_segments(segs, tol=1e-6):
-    """平面切出來的線段 → 串成一條條折線，回傳每條的長度和點。"""
-    P = segs.reshape(-1, 3)
-    key = np.round(P / 1e-4).astype(np.int64)
-    _, ids = np.unique(key, axis=0, return_inverse=True)
-    ids = ids.reshape(-1, 2)
-    adj = {}
-    for k, (a, b) in enumerate(ids):
-        if a == b:
-            continue
-        adj.setdefault(a, []).append((b, k)); adj.setdefault(b, []).append((a, k))
-    used = np.zeros(len(ids), bool); out = []
-    for s in range(len(ids)):
-        if used[s] or ids[s, 0] == ids[s, 1]:
-            continue
-        used[s] = True; L = np.linalg.norm(segs[s, 0] - segs[s, 1]); pts = [segs[s, 0], segs[s, 1]]
-        for end in (ids[s, 1], ids[s, 0]):
-            cur = end
-            while True:
-                nxt = [(n, k) for n, k in adj.get(cur, []) if not used[k]]
-                if not nxt:
-                    break
-                n, k = nxt[0]; used[k] = True; L += np.linalg.norm(segs[k, 0] - segs[k, 1]); pts.append(segs[k, 1]); cur = n
-        out.append((L, np.array(pts)))
-    return out
 
 
 def smooth(t):
@@ -102,18 +78,15 @@ def perim(p):
     return float(np.linalg.norm(p - np.roll(p, 1, 0), axis=1).sum())
 
 
-OPEN_GARMENTS = {"z05"}  # 前面真的開著的款（開襟衫）
-CUR_OPEN = False
 
 
 def measure(x, f, seg, lm, ap=None):
     """ap：腋下高度（cm）。給了就用它（fix 第一輪量到後固定住）：腋下＝靠近衣身的袖子最低點，改胸寬會左右推袖子，
     「靠近衣身」的點換了一個，腋下就跳 0.45 cm、量胸的高度跟著跳，胸寬來回震盪（2026-12-16 z04 S：56.35／55.65 交替）。"""
-    torso = np.array(["torso" in s for s in seg]); sl = np.array(["sleeve" in s or "cuff" in s for s in seg])
+    torso = np.array(["torso" in s for s in seg])
     if ap is None:
-        near = sl & (np.abs(x[:, 0]) < np.abs(x[torso, 0]).max() + 4)
-        ap = float(x[near, 1].min())
-    band = torso & (np.abs(x[:, 1] - (ap - 2.5)) < 1.0)
+        ap = sm.armpit(x, seg)
+    band = torso & (np.abs(x[:, 1] - (ap - sm.CHEST_BELOW_ARMPIT)) < 1.0)
     p = x[band][:, [0, 2]]
     segn = np.asarray(seg); st = np.char.startswith(segn, "stitch")
     loops = igl.all_boundary_loop(f); sl_ = {}
@@ -123,11 +96,9 @@ def measure(x, f, seg, lm, ap=None):
         cand = [lp for lp in loops if np.mean(arm[lp] | st[lp]) > 0.8 and np.sign(x[lp, 0].mean()) == np.sign(x[c, 0])]
         cuff = np.asarray(max(cand, key=lambda lp: abs(x[lp, 0].mean())))
         sl_[side] = (float(sm.surface_dist(x, f, c, cuff, msk).min()), cuff)
-    # 前面開的（開襟衫）：胸線切衣身，最長那段布是開的 → 胸寬＝那段布長 ÷ 2（等於扣起來、前襟對齊平放），不用凸包（會把開口算進去）
-    ss = trimesh.intersections.mesh_plane(trimesh.Trimesh(x, f[sm.region(f, seg, "torso")], process=False), [0, 1, 0], [0, ap - 2.5, 0])
-    L, pts = max(loops_from_segments(ss), key=lambda t: t[0])
-    is_open = CUR_OPEN and np.linalg.norm(pts[0] - pts[-1]) > 1.0  # 只有開襟款用（襯衫前襟重疊會被誤判、來回跳）
-    m = {"chest": L / 2 if is_open else ConvexHull(p).area / 2, "open_front": float(is_open), "shoulder": sm.shoulder(x, f, seg, lm), "length": sm.length(x, f, seg, lm),
+    # 胸寬：腋下往下 1 cm、布實際繞的長度 ÷ 2（皺褶攤平也算；開襟衫＝扣起來前襟對齊平放）。2026-12-16 前是 2.5 cm 的凸包，開襟款才用布長
+    m = {"chest": sm.chest(x, f, seg, ap)[0], "chest_hull": ConvexHull(p).area / 2,
+         "shoulder": sm.shoulder(x, f, seg, lm), "length": sm.length(x, f, seg, lm),
          "sleeve_left": sl_["left"][0], "sleeve_right": sl_["right"][0], "hem": perim(x[hem_loop(x, f)])}
     m["sleeve"] = (m["sleeve_left"] + m["sleeve_right"]) / 2
     ctr = (p.min(0) + p.max(0)) / 2
@@ -161,9 +132,10 @@ def fix(x, f, seg, lm, table, g, fields):
                 mv = g == k
                 x[mv] += (d * np.clip((t[mv] - tA) / (tC - tA), 0, None))[:, None] * ax
         if "chest" in fields:
-            k = table["chest"] / m["chest"]; y0 = ap - 2.5
+            k = table["chest"] / m["chest"]; y0 = ap - sm.CHEST_BELOW_ARMPIT
             dy = x[:, 1] - y0
-            w = np.where(dy > 0, 1 - smooth((dy - 1.0) / 4.0), 1 - smooth((-dy - 1.0) / 14.0))
+            # 量的那一圈上下 1 cm 內整段等比例；往上 CHEST_TAPER_UP、往下 14 cm 漸變到不動
+            w = np.where(dy > 0, 1 - smooth((dy - 1.0) / CHEST_TAPER_UP), 1 - smooth((-dy - 1.0) / 14.0))
             t = g == 0
             x[t, 0] += (k - 1) * (x[t, 0] - ctr[0]) * w[t]
             x[t, 2] += (k - 1) * (x[t, 2] - ctr[1]) * w[t]
@@ -193,7 +165,6 @@ def run(batch, garments=None):
     bv = bv * 100
     res_path = out / "結果.json"
     allres = json.loads(res_path.read_text(encoding="utf-8")) if res_path.exists() else {}
-    global CUR_OPEN
     gdirs = sorted(d for d in src.iterdir() if d.is_dir() and d.name.startswith("z") and (not garments or d.name in garments))
     for gdir in gdirs:
         gname = gdir.name
@@ -205,7 +176,6 @@ def run(batch, garments=None):
             table = rec["尺寸表"]
             fields = [k for k in ("length", "shoulder", "sleeve", "chest", "hem") if table.get(k) is not None]
             g = groups(seg, f)
-            CUR_OPEN = gname in OPEN_GARMENTS
             x1, m1, log = fix(x, f, seg, lm, table, g, fields)
             m0 = log[0]
             E = igl.edges(f)
