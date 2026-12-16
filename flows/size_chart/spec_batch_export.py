@@ -33,7 +33,7 @@ sys.path.insert(0, str(HERE))
 import spec_to_pattern as sp  # noqa: E402  （會切到 GarmentCodeRC 根目錄）
 import smplx_body  # noqa: E402
 from export_for_physics import prepare_smplx_body  # noqa: E402
-from export_neutral import CONTACT_M, HOOD_CONTACT_M, HOOD_CROWN_M, RESOLUTION, band_pins  # noqa: E402
+from export_neutral import CONTACT_M, HOOD_CONTACT_M, HOOD_CROWN_M, RESOLUTION, YOKE_JOINTS  # noqa: E402
 from sew import orient_faces  # noqa: E402
 
 ROOT = sp.ROOT
@@ -56,6 +56,29 @@ def hood_pins(x, bv, bf):
     top = float(bv[:, 1].max())
     idx = np.flatnonzero((x[:, 1] > top - HOOD_CROWN_M) & (d <= HOOD_CONTACT_M)).tolist()
     return idx or None
+
+
+MIN_PINS = 30  # 1 cm 內的頸肩固定點少於這個數就放寬到 WIDE_CONTACT_M（2026-12-16）
+WIDE_CONTACT_M = 0.03
+
+
+def neck_pins(x, bv, bf, weights):
+    """頸肩固定點：衣服頂點中，最近身體面三個角的主導關節都是頸或鎖骨、且離身體 CONTACT_M（1 cm）內的
+    （同 export_neutral.band_pins）；少於 MIN_PINS 個就放寬到 WIDE_CONTACT_M（3 cm）。回傳 (頂點編號, 用的距離 m)。
+    bv 要給 β=0 身體（engine 把衣服穿在使用者身上，只照肩頂對齊），不是縫衣服的身體：
+    2026-12-16 engine 離線試穿（β=0、T-pose → 手放下 45°）：架子身體脖子細，照它挑只有 0～3 個，
+    衣服整件往下滑（z06Mgr 領口 −6.4、下襬 −15.5 cm；z032XLgr −10.0／−17.4）；照 β=0 身體挑 z06Mgr 34 個 → −3.2／−7.1，
+    z032XLgr 1 cm 內只有 12 個 → −5.4／−11.5，放寬到 3 cm 87 個 → −2.0／−4.8（舊版 z06M 24 個：−2.0／−7.4）。
+    engine 綁固定點時記住離身體的距離（attachment.bind_to_surface 的 rest_offset），離身體幾公分也綁得住。"""
+    yoke = np.isin(weights.argmax(axis=1), YOKE_JOINTS)
+    d2, face, _ = igl.point_mesh_squared_distance(x, bv, bf)
+    ok = yoke[bf[face]].all(axis=1)
+    d = np.sqrt(d2)
+    for c in (CONTACT_M, WIDE_CONTACT_M):
+        idx = np.flatnonzero(ok & (d <= c))
+        if len(idx) >= MIN_PINS:
+            break
+    return idx.tolist(), c
 
 
 def write_obj(path, v, f):
@@ -131,13 +154,14 @@ def shoulder_top(b):
 def main(vto=None, only=None, suffix="", textures=False, batch=None, betas=None, label=None, scaffold=False):
     """batch：spec_batch 的輸出資料夾名（預設 _batch）；betas：那批打版用的身體形狀 .npy（spec_batch.py --betas）。
     給了 betas：衣服是縫在那個身體上的，匯出時先換成那個身體的座標，再平移 (y, z) 讓它的肩頂對上 β=0 身體的肩頂
-    （engine 讀 neutral 衣服時假設是縫在 β=0 身體上、只照肩頂平移到使用者身體），固定點和穿模檢查也用那個身體。
+    （engine 讀 neutral 衣服時假設是縫在 β=0 身體上、只照肩頂平移到使用者身體），穿模檢查也用那個身體；固定點照 β=0 身體挑（neck_pins，2026-12-16 起）。
     scaffold：那批是縫在架子身體上（spec_batch.py --betas … --scaffold，scaffold_body.py）。"""
     global BATCH
     if batch:
         BATCH = BATCH.parent / batch
     _, _, lift = prepare_smplx_body("neutral")
     bv, bf, weights = smplx_body.make_body("neutral")
+    pin_body = (bv, bf, weights)  # 固定點照 β=0 身體挑（neck_pins）
     shift = np.zeros(3)
     if betas is not None:
         bv0 = bv
@@ -169,8 +193,8 @@ def main(vto=None, only=None, suffix="", textures=False, batch=None, betas=None,
             dst.mkdir(parents=True, exist_ok=True)
             write_obj(dst / f"{folder}.obj", xm, f)
             tex_note = export_textures(gdir.name, sdir, dst, folder, flip, lift) if textures else None
-            band = band_pins(xm, bv, bf, weights)
-            hood = hood_pins(xm, bv, bf)
+            band, contact = neck_pins(xm, *pin_body)
+            hood = hood_pins(xm, *pin_body[:2])
             inside = igl.fast_winding_number_for_meshes(bv, bf, xm) > 0.5
             (dst / f"{folder}_pins.json").write_text(json.dumps({
                 "units": "m", "up_axis": "+y", "front_axis": "+z",
@@ -180,7 +204,8 @@ def main(vto=None, only=None, suffix="", textures=False, batch=None, betas=None,
                 "pose": "T-pose（SMPL-X θ=0）",
                 "n_vertices": int(len(xm)), "n_faces": int(len(f)), "has_uv": bool(tex_note and tex_note.startswith("縫線")), "resolution_cm": rec.get("頂點間距cm", RESOLUTION),
                 "pins": {"neck_shoulder_band": band, **({"hood": hood} if hood else {})},
-                "check": {"穿進身體的頂點%": round(100 * float(inside.mean()), 2), "固定點距離上限 m": CONTACT_M},
+                "check": {"穿進身體的頂點%": round(100 * float(inside.mean()), 2), "固定點距離上限 m": contact,
+                          "固定點照": "β=0 身體（engine 穿衣服的身體）"},
                 "note": "照廠商尺寸表打版（flows/size_chart/spec_batch.py）；頂點編號 0 起算，順序和 OBJ 的 v 行相同"
                 + ("" if betas is None else f"；打版身體 betas {np.round(np.load(betas), 3).tolist()}（尺寸表胸圍比 β=0 身體小，縫在 β=0 身體上會被撐開）"),
             }, ensure_ascii=False, indent=1), encoding="utf-8")
