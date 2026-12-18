@@ -40,6 +40,9 @@
 | `experiments/z03_drop_grade.py` | z03（尺寸表沒肩寬）補估計肩寬「肩幅＝身幅」，落肩＋放碼重縫 | `_batch_grade/z03/` |
 | `drop_shoulder.py` | 落肩版型 `DropShoulderShirt`（GarmentCode 原本的檔案沒改，import 時註冊進 MetaGarment） | — |
 | `experiments/drop_compare.py` | 舊做法（Shirt）和落肩版型的對照表 | `對照表.json` |
+| `experiments/measure_demo_hem.py`、`measure_demo_chart.py` | 量法示範圖：下襬一圈怎麼切、尺寸表四項實際量的那條路（z01 M） | `_measure_demo/*.png` |
+| `experiments/scaffold_arm_length.py` | 架子身體手長檢查：混合權重看高度，T-pose 前臂和手還是很瘦身體的，肩峰→手腕 42.2（β=0 是 48.8） | 只印數字 |
+| `experiments/engine_fit_sim.py`、`engine_fit_measure.py`、`engine_fit_figure.py` | gr 衣服放進引擎（只讀）靜置後量胸寬、肩寬：T 字 ±1；手臂放下肩寬 +1.4～+4.5（引擎穿衣時肩膀的布跟著手臂走被拉長） | 自己指定的資料夾 |
 | `spec_batch_figure.py`、`spec_batch_export.py` | 整批出圖、匯出給 engine 和試穿頁 | |
 
 在 repo 根目錄：
