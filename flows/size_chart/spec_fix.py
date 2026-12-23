@@ -194,6 +194,8 @@ def run(batch, garments=None):
             dst.mkdir(parents=True, exist_ok=True)
             igl.write_triangle_mesh(str(dst / f"{gname}_{sdir.name}.obj"), x1, f)
             shutil.copy(sdir / "segmentation.txt", dst / "segmentation.txt")
+            if (sdir / "_spec.json").exists():   # 指定領口寬（--neck-u）那批自己帶的縫線表
+                shutil.copy(sdir / "_spec.json", dst / "_spec.json")
             rec["改長度前"] = rec["縫好量到"]
             rec["縫好量到"] = {**rec["縫好量到"], **{k: round(m1[k], 1) for k in ("chest", "shoulder", "length", "sleeve", "hem")}}
             rec["改長度檢查"] = stat

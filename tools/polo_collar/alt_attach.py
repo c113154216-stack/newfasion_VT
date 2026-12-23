@@ -151,6 +151,11 @@ def chain(i, j):
         return [loop[i]] + list(seam_id[mid])
     if cj < 0:
         return chain(j, i)[::-1]
+    if abs(cj - ci) > NU // 2:   # 2026-12-22：領子兩端在前中心相接時，跨過前中心那條邊要走短的那邊（不然會繞領口一整圈）
+        if ci < cj:
+            return chain(j, i)[::-1]
+        L = [int(v) for v in np.r_[seam_id[ci:NU], seam_id[:cj + 1]]]
+        return [v for q, v in enumerate(L) if q == 0 or v != L[q - 1]]
     step = 1 if cj >= ci else -1
     return list(seam_id[np.arange(ci, cj + step, step)])
 

@@ -70,6 +70,17 @@ N_U = 241
 # ---- 門襟 ----
 PW, PL = 2.5, 13.0                   # 門襟寬、長
 BUTTONS = (2.0, 5.6, 9.2)            # 扣子離門襟頂端
+# ---- 其他款式（2026-12-22，預設全關＝POLO，結果不變；款式的整組參數在 run_polo.py 的 PRESET_SHIRT／PRESET_HENLEY）----
+JOIN_FRONT = False  # 領座兩端在前中心接成同一排點（扣起來的襯衫領座）；只疊著的話引擎裡會分開、露出洞
+BTN_STAND = False   # 襯衫：領座正中間（前中心疊起來的地方）一顆扣子
+BTN_TIP = False     # 襯衫釦領：兩個領尖各一顆小扣子
+BTN_SPACE = 0.0     # ＞0：扣子從第一顆（BUTTONS 的第一個數字）開始每隔這麼多公分排到門襟底（長門襟用）
+PL_TO_HEM = False   # 門襟一路到下襬（蓋掉 PL），底端不車方框和 X
+FALL_ZONE = 0.0     # ＞0：翻領只在兩端這麼多公分內變長（WC_END），其他地方都跟後中心一樣長；0＝照舊從後中心一路變長到兩端
+                    #   （照舊的話襯衫兩側太長，碰到肩膀往外折出一截，2026-12-23）
+FALL_POW = 0.0      # FALL_ZONE 內變長的曲線：0＝兩頭平順的 S 形；＞0＝(1−距離/FALL_ZONE)^FALL_POW，離開領尖馬上變短 → 領尖比較尖
+FALL_STRAIGHT = False  # 翻領每一欄直直下來、尾巴剛好搭在衣服上：角度從 GAMMA 開始加大到整欄都不碰衣服為止（2026-12-23）
+                    #   （關＝先照 GAMMA 往下掉、碰到衣服才轉彎，肩膀那邊會折出一截）
 WHITE, BLUE = (0.90, 0.90, 0.88), (0.16, 0.30, 0.62)
 THREAD, BTN, DARK = (0.12, 0.22, 0.45), (0.95, 0.95, 0.93), (0.05, 0.08, 0.15)
 # 命令列：--code=h04（哪件衣服，預設 z04）、--size=S、--tag=名字、參數=值（例：WC=6.5 BUTTONS=() PL=0）→ 同一套規則換參數
@@ -159,7 +170,7 @@ if SKIP_PLACKET and PL > 0:
     k1 = len(R0) - 1 - int(np.argmax(R0[::-1, 0] <= -PW / 2))
     u1 = np.interp(-PW / 2, [R0[k1 + 1, 0], R0[k1, 0]], [s[k1 + 1], s[k1]])
 else:
-    u0, u1 = -END_OVER, Ltot + END_OVER
+    u0, u1 = (0.0, Ltot) if JOIN_FRONT else (-END_OVER, Ltot + END_OVER)
 u = np.linspace(u0, u1, N_U)
 C = np.stack([np.interp(u, s[:-1], R0[:, k], period=Ltot) for k in range(3)], 1)
 print(f"領口一圈 {Ltot:.1f} cm（原本 {Ltot0:.1f}）")
@@ -261,6 +272,9 @@ for _ in range(2):   # 碰到脖子：整欄往外移（沿領子取包絡再抹
     stand = C[:, None] + (Fold - C)[:, None] * fr[None, :, None]
     need = need_body(stand[:, 1:].reshape(-1, 3), OFF_B).reshape(N_U, NS - 1).max(1)
     Fold = Fold + Rh * smooth_u(np.clip(need, 0, None), 15, 31)[:, None]
+if JOIN_FRONT:
+    C[-1] = C[0]
+    Fold[0] = Fold[-1] = (Fold[0] + Fold[-1]) / 2
 stand = C[:, None] + (Fold - C)[:, None] * fr[None, :, None]
 # 沒有領座的地方 Fold＝C，用提示的方向。2026-12-08：提示原本是 A（往上）→ 兩端翻領往哪倒全看「推離身體」漏過來多少：
 #   z04 兩端都被推、剛好變成往前（翻領往下垂）；h04 右端沒被推 → 往上 → 翻領往前平伸出去。
@@ -281,6 +295,23 @@ start = roll[:, -1]
 # 翻領：往下（−A2）、往外（B）、兩端往側邊轉；碰到衣服就貼上去，每欄照布寬截長，沿領子抹平
 wc = WC_END + (WC - WC_END) * tt
 Lf = wc - hs - np.pi * rr
+if FALL_ZONE > 0:
+    w_ = np.clip(1 - d_end / FALL_ZONE, 0, 1) ** FALL_POW if FALL_POW > 0 else 1 - smoothstep(d_end / FALL_ZONE)
+    Lf = Lf[N_U // 2] + (Lf[0] - Lf[N_U // 2]) * w_
+if FALL_STRAIGHT:
+    gam0, gam, done = gam, gam.copy(), np.zeros(N_U, bool)
+    for add in np.radians(np.arange(0, 90, 2.0)):
+        g_ = np.minimum(gam0 + add, np.radians(115))
+        D = unit(-A2 * np.cos(g_)[:, None] + B * np.sin(g_)[:, None])
+        D = unit(D + side * np.tan(tw)[:, None])
+        q_ = np.stack([start + D * (Lf * k / (NF - 1))[:, None] for k in range(2, NF)], 1).reshape(-1, 3)
+        hit = (np.linalg.norm(push_body(wrap_garment(q_, OFF_G * 0.5), OFF_G * 0.5) - q_, axis=1) > 1e-6).reshape(N_U, -1).any(1)
+        new = ~done & ~hit
+        gam[new] = g_[new]
+        done |= new
+    gam[~done] = np.radians(115)
+    gam = smooth_u(gam, 8, 9)     # 先取附近最大的再抹平，才不會又碰到
+    print(f"翻領角度：{np.degrees(gam.min()):.0f}～{np.degrees(gam.max()):.0f}°，找不到不碰衣服的角度 {int((~done).sum())} 欄")
 D = unit(-A2 * np.cos(gam)[:, None] + B * np.sin(gam)[:, None])
 D = unit(D + side * np.tan(tw)[:, None])
 fall = np.stack([start + D * (Lf * k / (NF - 1))[:, None] for k in range(NF)], 1)
@@ -353,12 +384,32 @@ tex = np.clip(np.where(edge, base * 1.08, col[None]), 0, 1).astype(np.float32)
 ntex = np.where(edge, np.array([0.5, 0.5, 1.0]), ((nrm + 1) / 2)[None]).astype(np.float32)
 
 # ---- 門襟（貼在衣身前中心）----
-def front_hit(x, y):
-    hits = igl.ray_mesh_intersect(np.array([x, y, 60.0]), np.array([0, 0, -1.0]), gv, gf)
-    if not hits:
+def front_hit(x, y, stand_too=False):
+    """從正前方打到衣身（stand_too：領座那一圈也算）最前面的點和法向（朝前）。"""
+    best = None
+    for v_, f_ in ((gv, gf),) + (((stand_V, stand_F),) if stand_too else ()):
+        hits = igl.ray_mesh_intersect(np.array([x, y, 60.0]), np.array([0, 0, -1.0]), v_, f_)
+        if hits:
+            hh = min(hits, key=lambda q: q[4])
+            if best is None or hh[4] < best[0]:
+                best = (hh[4], v_, f_, int(hh[0]))
+    if best is None:
         return None, None
-    hh = min(hits, key=lambda q: q[4])
-    return np.array([x, y, 60.0 - hh[4]]), gn[int(hh[0])]
+    t_, v_, f_, k_ = best
+    if v_ is gv:
+        n = gn[k_]
+    else:
+        a, b, c = v_[f_[k_]]
+        n = unit(np.cross(b - a, c - a))
+        n = n if n[2] > 0 else -n
+    return np.array([x, y, 60.0 - t_]), n
+
+
+# 領座（打領座扣子用）
+stand_V = grid[:, :NS].reshape(-1, 3)
+_i = np.arange(N_U * NS).reshape(N_U, NS)
+stand_F = np.vstack([np.stack([_i[:-1, :-1], _i[1:, :-1], _i[1:, 1:]], -1).reshape(-1, 3),
+                     np.stack([_i[:-1, :-1], _i[1:, 1:], _i[:-1, 1:]], -1).reshape(-1, 3)]).astype(np.int64)
 
 
 # 門襟頂邊貼著領口線（領口是 U 形，門襟兩側比前中心高一點）：前面那段領口照 x 排好，內插出每個 x 的領口高度
@@ -368,6 +419,15 @@ _fr = _fr[np.argsort(_fr[:, 0])]
 
 def y_top(x):
     return float(np.interp(x, _fr[:, 0], _fr[:, 1])) - 0.08
+
+
+if PL_TO_HEM:   # 往下找到打不到衣服為止（下襬）
+    PL = max(d for d in np.arange(5, 90, 0.25) if all(front_hit(x_, y_top(0) - d)[0] is not None for x_ in (-PW / 2, 0, PW / 2)))
+    PL = float(PL) - 0.3
+    print(f"門襟到下襬：{PL:.1f} cm")
+if BTN_SPACE > 0:
+    BUTTONS = tuple(np.arange(BUTTONS[0], PL - 4.0, BTN_SPACE))
+    print(f"扣子 {len(BUTTONS)} 顆，每隔 {BTN_SPACE} cm")
 
 
 def on_front(x, d, lift):
@@ -413,10 +473,10 @@ if PL > 0:   # 沒有門襟就沒有車縫線
     for x in (-PW / 2 + 0.22, PW / 2 - 0.22):
         pts, ns = zip(*[on_front(x, d, 0.12) for d in np.linspace(0.2, PL - 0.1, 60)])
         st.append(strip(np.array(pts), np.array(ns)))
-    for d in (PL - 1.2, PL - 0.15):
+    for d in () if PL_TO_HEM else (PL - 1.2, PL - 0.15):
         pts, ns = zip(*[on_front(x, d, 0.12) for x in np.linspace(-PW / 2 + 0.22, PW / 2 - 0.22, 20)])
         st.append(strip(np.array(pts), np.array(ns)))
-    for sgn in (1, -1):
+    for sgn in () if PL_TO_HEM else (1, -1):
         pts, ns = zip(*[on_front(sgn * x, PL - 0.15 - 1.05 * (x + PW / 2 - 0.22) / (PW - 0.44), 0.12)
                         for x in np.linspace(-PW / 2 + 0.22, PW / 2 - 0.22, 20)])
         st.append(strip(np.array(pts), np.array(ns)))
@@ -436,13 +496,33 @@ def disc(c, n, r, thick, seg=20):
 
 
 btn, holes = [], []
-for d in BUTTONS:
-    p, n = on_front(0.0, d, 0.14)
-    btn.append(disc(p, n, 0.55, 0.20))
+
+
+def add_button(p, n, r_=0.55):
+    k = r_ / 0.55
+    btn.append(disc(p, n, r_, 0.20))
     e1 = unit(np.cross(n, [0, 1.0, 0]))
     e2 = np.cross(n, e1)
     for a_, b2 in ((1, 1), (1, -1), (-1, 1), (-1, -1)):
-        holes.append(disc(p + n * 0.205 + 0.15 * (a_ * e1 + b2 * e2), n, 0.06, 0.005, 8))
+        holes.append(disc(p + n * 0.205 + 0.15 * k * (a_ * e1 + b2 * e2), n, 0.06 * k, 0.005, 8))
+
+
+for d in BUTTONS:
+    add_button(*on_front(0.0, d, 0.14))
+if BTN_STAND:   # 領座正中間
+    ym = (grid[0, 0, 1] + grid[0, NS - 1, 1]) / 2
+    p, n = front_hit(0.0, ym, True)
+    add_button(p + n * 0.05, n, 0.5)
+if BTN_TIP:     # 領尖：離外緣、離前緣各約 1 cm 的地方，面朝外
+    for i0, sg in ((0, 1), (N_U - 1, -1)):
+        k_e = int(np.argmin(np.abs(np.abs(u - u[i0]) - 1.0)))      # 往領子裡面 1 cm 那一欄
+        col_ = grid[k_e, NS + NR - 1:]
+        L_ = np.r_[0, np.cumsum(np.linalg.norm(np.diff(col_, axis=0), axis=1))]
+        j_ = int(np.argmin(np.abs(L_ - (L_[-1] - 1.0)))) + NS + NR - 1
+        k2 = min(max(k_e, 2), N_U - 3)
+        n = unit(np.cross(grid[k2 + 2, j_] - grid[k2 - 2, j_], grid[k2, min(j_ + 1, nrow - 1)] - grid[k2, j_ - 1]))
+        n = n if n[2] > 0 else -n
+        add_button(grid[k_e, j_] + n * 0.02, n, 0.42)
 buttons, holes = merge(btn), merge(holes)
 
 # ---- 存檔、畫圖 ----

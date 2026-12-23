@@ -58,6 +58,7 @@ from sew import mesh_edges, orient_faces, rest_lengths, sew, unfold  # noqa: E40
 DATA = HERE / "網路衣服_尺寸資料"
 AI = sp.ROOT / "results" / "chatgarment_ai"
 OUT = sp.ROOT / "output" / "spec_to_pattern" / "_batch"
+NECK_U = None  # --neck-u：直接指定領口寬參數（上自己的 POLO／襯衫領用，領口要比 AI 給的窄）；None＝照 AI
 # 每件網路衣服的款式（領型、袖型、帽子、前襟…）：2026-11-15 起用這 7 件自己的推論結果（bf16_z，3090 bf16）
 TEMPLATES = {
     "z01_帽T": "bf16_z/z01_black_hoodie",
@@ -75,7 +76,7 @@ RESEW_ITERS = 200
 RESEW_ROUNDS = 2  # 再縫幾次（z06 M：1 次 −1.4、2 次 −0.5、3 次 −0.9；z04 M：−4.1、−2.8、−2.5）
 RESEW_MAX_ROUNDS = 4  # 2026-11-25：2 次後肩角還被壓超過 SQUEEZE_OK，就繼續再縫，最多到這麼多次；留壓縮最小的那次
 SQUEEZE_OK = 0.5  # cm，「肩角被壓(診斷)」在這以內就不再縫
-MAX_VERTS = 3900  # engine 的頂點上限是 4,000（2026-11-09 和紀泓宇確認），留 100 的餘裕
+MAX_VERTS = 3900  # engine 的頂點上限是 4,000（2026-11-09 和紀泓宇確認），留 100 的餘裕；--neck-u 時改 3600
 
 
 def pick_resolution(design, name, body_yaml):
@@ -427,6 +428,8 @@ def run(gid, body_obj, body_yaml, drop=None, sizes=None, grade=False):
     bv, bf = igl.read_triangle_mesh(str(body_obj))
     body_mesh = (bv * 100, bf)
     template = template_for(gid, sp.BASE_BODY)
+    if NECK_U is not None:
+        template["collar"]["width"]["v"] = NECK_U
     keys = dict(sp.KEYS, **{"すそ周り": "hem"})
     chest_base = None
     if grade:
@@ -445,7 +448,7 @@ def run(gid, body_obj, body_yaml, drop=None, sizes=None, grade=False):
         table = {keys[c]: table_value(c, v) for c, v in zip(info["cols"], vals) if c in keys}
         table = {k: v for k, v in table.items() if v is not None}
         target = {k: v for k, v in table.items() if k in ("chest", "length", "sleeve", "hem", "shoulder")}
-        name = f"specb_{gid.split('_')[0]}_{size}"
+        name = f"specb_{gid.split('_')[0]}_{size}" + ("" if NECK_U is None else f"_neck{NECK_U}")   # 另外取名，不蓋掉正式那批的中間檔
         bust = sp.BASE_BODY.params["bust"]
         dst.mkdir(parents=True, exist_ok=True)
         skip = dst / "跳過.json"
@@ -487,6 +490,8 @@ def run(gid, body_obj, body_yaml, drop=None, sizes=None, grade=False):
         skip.unlink(missing_ok=True)  # 之前跳過、這次做得出來
         (dst / "segmentation.txt").write_text("\n".join(seg), encoding="utf-8")  # 每個頂點屬於哪片版片（重量用）
         igl.write_triangle_mesh(str(dst / f"{code(gid)}_{size}.obj"), x, f)
+        if NECK_U is not None:   # 縫線表放在衣服旁邊（tools/polo_collar/neck.spec_path 會先找這裡）
+            (dst / "_spec.json").write_text((folder / f"{name}_specification.json").read_text(encoding="utf-8"), encoding="utf-8")
         (dst / "design.yaml").write_text(yaml.safe_dump(json.loads(json.dumps({"design": design}, default=float)),
                                                         allow_unicode=True), encoding="utf-8")
         rec = {"衣服": gid, "尺碼": size, "款式來源": TEMPLATES[gid], "尺寸表": table,
@@ -560,12 +565,14 @@ BETAS_SCALE_FIELDS = {"bust", "underbust", "bust_points", "waist", "waist_back_w
                       "bum_points", "back_width", "shoulder_w", "leg_circ"}
 
 
-def prepare_betas_body(betas_path, gender="neutral", scaffold=False):
+def prepare_betas_body(betas_path, gender="neutral", scaffold=False, rods=False):
     """換打版身體（2026-12-09）：SMPL-X 加上 betas（.npy）做出的身體，取代 β 全 0 的中性身體。
     尺寸檔照「同一套量法的比例」換算：新欄位 ＝ 現在用的 mean_all 欄位 × 新身體量測 ／ β=0 身體量測
     （measure_body.FIELD_FROM 決定每個欄位跟哪個量測走；角度類照舊）。
     用途：尺寸表比 β=0 身體還小的合身款（z05、z07），縫在 β=0 身體上一定被撐開，量不到尺寸表。
     scaffold：用「瘦軀幹＋β=0 肩膀手臂」的架子身體（scaffold_body.py，2026-12-10，落肩款肩寬才推得出去）。
+    rods：架子身體的手換成和手腕一樣細的直棍、伸到離中線 1 m（scaffold_body.add_arm_rods，2026-12-21 試驗），
+      袖子整條都有東西撐；尺寸檔還是照沒接棍子的身體量。
     回傳 (腳底在 0 的 obj, 尺寸檔, 往上移了多少公尺)，跟 prepare_smplx_body 一樣。"""
     import measure_body as mb
     import smplx_body
@@ -589,6 +596,9 @@ def prepare_betas_body(betas_path, gender="neutral", scaffold=False):
     folder.mkdir(parents=True, exist_ok=True)
     tag = Path(betas_path).stem
     lift = float(-v[:, 1].min())
+    if rods:
+        from scaffold_body import add_arm_rods
+        v, f = add_arm_rods(v, f, gender)
     obj = folder / f"smplx_{gender}_{tag}_feet0.obj"
     igl.write_triangle_mesh(str(obj), v + [0.0, lift, 0.0], f)
     igl.write_triangle_mesh(str(folder / f"smplx_{gender}_{tag}.obj"), v, f)
@@ -608,7 +618,7 @@ def main(*args):
     global OUT
     args = list(args)
     opt = {}
-    for k in ("--drop", "--out", "--sizes", "--betas"):  # --drop a|b、--out 輸出資料夾名（output/spec_to_pattern/ 下）、--sizes S,M、--betas 身體形狀 .npy
+    for k in ("--drop", "--out", "--sizes", "--betas", "--neck-u"):  # --drop a|b、--out 輸出資料夾名（output/spec_to_pattern/ 下）、--sizes S,M、--betas 身體形狀 .npy
         if k in args:
             i = args.index(k)
             opt[k] = args[i + 1]
@@ -616,15 +626,22 @@ def main(*args):
     scaffold = "--scaffold" in args  # 和 --betas 一起用：瘦軀幹＋β=0 肩膀手臂的架子身體
     if scaffold:
         args.remove("--scaffold")
+    rods = "--rods" in args  # 和 --scaffold 一起用：手換成伸到 1 m 的細棍（試驗）
+    if rods:
+        args.remove("--rods")
     grade = "--grade" in args  # 放碼：領口寬、袖籠深（袖子粗細）跟著尺碼變（grade_for）
     if grade:
         args.remove("--grade")
     if "--out" in opt:
         OUT = OUT.parent / opt["--out"]
+    global NECK_U, MAX_VERTS
+    if "--neck-u" in opt:
+        NECK_U = float(opt["--neck-u"])
+        MAX_VERTS = 3600   # 之後還要接自己的領子（約 300 點），先留位置
     sizes = opt["--sizes"].split(",") if "--sizes" in opt else None
     sp.dm.ensure_system_json()
     if "--betas" in opt:
-        body_obj, body_yaml, _ = prepare_betas_body(str(Path(opt["--betas"]).resolve()), scaffold=scaffold)
+        body_obj, body_yaml, _ = prepare_betas_body(str(Path(opt["--betas"]).resolve()), scaffold=scaffold, rods=rods)
     else:
         body_obj, body_yaml, _ = prepare_smplx_body("neutral")
     for gid in (args or TEMPLATES):

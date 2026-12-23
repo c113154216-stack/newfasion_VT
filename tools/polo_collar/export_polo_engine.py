@@ -22,6 +22,7 @@ import numpy as np
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
+CWD = Path.cwd()   # 下面匯入時會切換工作目錄，相對路徑要照執行時的位置算
 sys.path.insert(0, str(ROOT / "flows" / "body_fit"))
 import smplx_body  # noqa: E402
 from export_for_physics import prepare_smplx_body  # noqa: E402
@@ -53,11 +54,35 @@ def write_obj(path, v, f):
         fh.writelines("f %d %d %d\n" % tuple(t + 1) for t in f)
 
 
+def list_in_tryon(gpath, code0, entries, label, tag):
+    """加進試穿清單最後面，別筆的內容、順序都不動。2026-12-17 起清單是一款一筆、尺碼放在 wear：
+    尺寸表、版型、顏色照同一款的 <代號>Mgr 那筆抄，只換代號、名稱、網格、說明。已經有這款就不改（可能是趙丞章調過的）。"""
+    text = gpath.read_text(encoding="utf-8")
+    garments = json.loads(text)
+    mid = next((e for e in entries if e["size"] == "M"), entries[0])
+    if any(g["code"] == mid["code"] for g in garments):
+        print(f"試穿清單已經有 {mid['code']}，沒有改", flush=True)
+        return
+    base = next((g for g in garments if g["code"] == f"{code0}Mgr"), None)
+    if base is None:
+        print(f"試穿清單沒有 {code0}Mgr 可以抄尺寸表，沒有加", flush=True)
+        return
+    e = dict(base)
+    e.update(code=mid["code"], name=label + ("不挖" if code0 == "z04" and tag == "nocut" else ""), mesh=mid["mesh"],
+             wear={x["size"]: x["code"] for x in entries},
+             note=f"新領子接在衣身上（衣身＋領子 {mid['n']} 頂點；門襟、扣子貼片沒放進物理）")
+    garments.append(e)
+    gpath.write_text(json.dumps(garments, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    print(f"試穿清單加入 {e['code']}（{'／'.join(e['wear'])}），共 {len(garments)} 筆", flush=True)
+
+
 def main(vto=None, sizes=("S", "M", "L"), tag="", code0="z04"):
     """tag＝"nocut"：不挖前領口的版本（2026-12-08；alt_attach_<號>_nocut.obj、衣身 _polo_nocut），代號 z04<號>nc"""
     cut = CUT.parent.parent / ("_polo_nocut" if tag == "nocut" else "_polo_cut") / code0
     if code0 == "z04":
         look, label = "charcoal_knit_polo", "POLO 新領子"
+    elif code0 == "z02":
+        look, label = "blue_cropped_shirt", "襯衫（新領子）"
     else:   # 例 nx_h04_navy_polo → navy_polo
         cg = [d for d in (ROOT / "output" / "chatgarment").glob(f"nx_{code0}_*") if not d.name.endswith("_base")]
         look, label = (cg[0].name.split("_", 2)[2] if cg else "polo"), f"{code0} POLO 新領子"
@@ -95,8 +120,21 @@ def main(vto=None, sizes=("S", "M", "L"), tag="", code0="z04"):
         bl = np.unique(np.concatenate([np.array(l) for l in igl.all_boundary_loop(f)]))
         on_garment = np.zeros(len(xm), bool)
         on_garment[remap[np.unique(FG)]] = True   # 只看衣身的點（縫線點也算）；領子翻領的點不固定
-        front = bl[(np.abs(xm[bl, 0]) < 0.02) & (xm[bl, 2] > 0) & on_garment[bl]]
-        if len(front):
+        near_neck = xm[:, 1] > xm[on_garment, 1].max() - 0.15
+        front = bl[(np.abs(xm[bl, 0]) < 0.02) & (xm[bl, 2] > 0) & on_garment[bl] & near_neck[bl]]
+        if not len(front):
+            # 2026-12-22：領座兩端在前中心接起來的款式（襯衫領），前中心領口不是開口了（沒加 near_neck 會抓到下襬、
+            #   把下襬吊起來）→ 用領子縫線（衣身、領子共用的點）在前中心那幾點
+            _, FC = read_groups(SRC / f"alt_attach_{name}{'_' + tag if tag else ''}.obj", keep=("collar",))
+            sm = remap[np.intersect1d(np.unique(FG), np.unique(FC))]
+            front = sm[(np.abs(xm[sm, 0]) < 0.02) & (xm[sm, 2] > 0)]
+        if len(F) == len(FG):
+            # 亨利領（沒有領子）：真的羅紋有彈性、會把整圈領口撐住；只固定離身體 1 cm 內的點，中間的會被衣服重量拉成一個一個缺角
+            #   → 整圈領口都固定
+            ring = max((np.array(l) for l in igl.all_boundary_loop(f)), key=lambda l: xm[l, 1].mean())
+            extra = sorted(set(ring.tolist()) - set(band))
+            band = sorted(set(band) | set(ring.tolist()))
+        elif len(front):
             top = front[xm[front, 1] > xm[front, 1].max() - 0.02]
             extra = sorted(set(top.tolist()) - set(band))
             band = sorted(set(band) | set(top.tolist()))
@@ -110,20 +148,17 @@ def main(vto=None, sizes=("S", "M", "L"), tag="", code0="z04"):
             "n_vertices": int(len(xm)), "n_faces": int(len(f)), "has_uv": False,
             "pins": {"neck_shoulder_band": band},
             "check": {"穿進身體的頂點%": round(100 * float(inside.mean()), 2), "固定點距離上限 m": CONTACT_M},
-            "note": "POLO 新領子（幾何搭法，tools/polo_collar/alt_sweep_collar.py＋alt_attach.py）：衣身＋領子同一塊網格；"
-                    "門襟、車縫線、扣子是表面貼片，沒放進來。頂點編號 0 起算，順序和 OBJ 的 v 行相同",
+            "note": "新領子（tools/polo_collar）：POLO、襯衫領是衣身＋領子同一塊網格；亨利領只有衣身（圓領）；"
+                    "羅紋、門襟、車縫線、扣子是表面貼片，沒放進來。頂點編號 0 起算，順序和 OBJ 的 v 行相同",
         }, ensure_ascii=False, indent=1), encoding="utf-8")
         if (cut / sz / "量測.json").exists():
             shutil.copy(cut / sz / "量測.json", dst / "量測.json")
-        entries.append({"code": code, "name": f"{label}不挖・{sz} 號" if tag == "nocut" else f"{label}・{sz} 號", "mesh": f"garment/meshes/neutral/{folder}",
-                        "fit_type": None, "has_size_chart": False,
-                        "note": f"新做法：幾何搭的 POLO 領接在衣身上{'、前領口不挖' if tag == 'nocut' else ''}（衣身＋領子 {len(xm)} 頂點；門襟、扣子貼片沒放進物理）",
-                        "color": "#3E3F41", "kind": "tee", "group": "more", "roughness": 0.85})
+        entries.append({"code": code, "size": sz, "mesh": f"garment/meshes/neutral/{folder}", "n": len(xm)})
         print(f"[{code}] {len(xm)} 頂點、{len(f)} 三角形、固定點 {len(band)}（前中心領口補 {len(extra)} 個）、穿進身體 {100 * inside.mean():.2f}%、"
               f"面朝外 {100 * out.mean():.1f}%", flush=True)
 
     if vto:
-        vto = Path(vto)
+        vto = (CWD / vto).resolve()
         neutral = vto / "garment" / "meshes" / "neutral"
         for e in entries:
             src = OUT / Path(e["mesh"]).name
@@ -135,12 +170,7 @@ def main(vto=None, sizes=("S", "M", "L"), tag="", code0="z04"):
         if not code0.startswith("z"):
             print("garments.json 沒動（不是 z 開頭；要放進試穿頁要先問趙丞章）", flush=True)
             return
-        gpath = vto / "Complete_System" / "garments.json"
-        garments = json.loads(gpath.read_text(encoding="utf-8"))
-        codes = {e["code"] for e in entries}
-        garments = [g for g in garments if g["code"] not in codes] + entries   # 加在最後，其他順序不動
-        gpath.write_text(json.dumps(garments, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        print(f"試穿清單共 {len(garments)} 件", flush=True)
+        list_in_tryon(vto / "Complete_System" / "garments.json", code0, entries, label, tag)
 
 
 if __name__ == "__main__":

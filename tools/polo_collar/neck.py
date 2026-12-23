@@ -36,12 +36,29 @@ def spec_path(d, code, size):
     return ROOT / "output" / "chatgarment" / f"specb_{code}_{size}" / f"specb_{code}_{size}_specification.json"
 
 
+def _open_neck(x, f, seg, stitches):
+    """沒有領子的衣服（圓領；2026-12-22 亨利領 i38、i39）：領口＝最高的那圈開口邊。
+    回傳 (領口順序：前中心出發先往 +x, 後中心在第幾個, 左頸側點, 右頸側點)。前／後中心、頸側點照縫線標籤找。"""
+    lp = np.array(max(igl.all_boundary_loop(f.astype(np.int64)), key=lambda l: x[l, 1].mean()))
+    tags = [set(t.split(",")) for t in seg]
+
+    def on(a, b):
+        ids = {f"stitch_{i}" for i, p, q in stitch_pairs(stitches) if {p, q} == {a, b}}
+        return [k for k, v in enumerate(lp) if tags[v] & ids]
+
+    cf = on("left_ftorso", "right_ftorso")[0]
+    lp = np.roll(lp, -cf)
+    if x[lp[1], 0] < x[lp[0], 0]:
+        lp = np.r_[lp[0], lp[1:][::-1]]
+    return lp, on("left_btorso", "right_btorso")[0], lp[on("left_ftorso", "left_btorso")[0]], lp[on("right_ftorso", "right_btorso")[0]]
+
+
 def neck_loop(code=None, size=None, batch=None):
     """回傳 (頂點座標 cm, 領口頂點編號, 每點沿領口的累積長度 cm, 周長 cm, 後中心在 loop 裡的位置)。
     順序：從前中心出發，先往身體左邊（+x），經過後中心，再回到前中心。"""
     batch, code, size = batch or BATCH, code or CODE, size or SIZE
     d = ROOT / "output" / "spec_to_pattern" / batch / code / size
-    x, _ = igl.read_triangle_mesh(str(d / f"{code}_{size}.obj"))
+    x, f_ = igl.read_triangle_mesh(str(d / f"{code}_{size}.obj"))
     if (d / "neck_loop.json").exists():  # 第 15 步裁過的衣身：領口順序已經存好
         nl = json.loads((d / "neck_loop.json").read_text(encoding="utf-8"))
         loop = np.array(nl["loop"])
@@ -58,6 +75,11 @@ def neck_loop(code=None, size=None, batch=None):
             side[f"stitch_{i}"] = p_ if "torso" in p_ else q_
     tags = [set(t.split(",")) for t in seg]
     loop = np.array([v for v, t in enumerate(tags) if t & side.keys()])
+    if len(loop) == 0:   # 沒有領子
+        loop, cb, _, _ = _open_neck(x, f_, seg, stitches)
+        p = x[loop]
+        seglen = np.linalg.norm(np.roll(p, -1, axis=0) - p, axis=1)
+        return x, loop, np.r_[0.0, np.cumsum(seglen)[:-1]], float(seglen.sum()), cb
 
     def junction(a, b):
         """同時在 a 片和 b 片領口縫線上的點（兩條縫線交會處）"""
@@ -90,6 +112,9 @@ def snp_points(code=None, size=None, batch=None):
     for i, p_, q_ in stitch_pairs(stitches):
         if ("collar" in p_) != ("collar" in q_) and "torso" in p_ + q_:
             side[f"stitch_{i}"] = p_ if "torso" in p_ else q_
+    if not side:   # 沒有領子
+        x, f = igl.read_triangle_mesh(str(d / f"{code}_{size}.obj"))
+        return [int(v) for v in _open_neck(x, f, seg, stitches)[2:]]
     out = []
     for s_ in ("left", "right"):
         hit = [v for v, t in enumerate(seg) if {side[k] for k in set(t.split(",")) & side.keys()} >= {f"{s_}_ftorso", f"{s_}_btorso"}]
