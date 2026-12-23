@@ -107,12 +107,19 @@ def export_textures(g, sdir, dst, folder, flip, lift):
         return "縫合資料夾和網格對不上，沒做貼圖（要重縫）"
     tmp = dst / "_tex"
     design = sdir / "design.yaml"
+    if not design.exists() and sdir.parents[1].name.endswith("_fix"):   # spec_fix 的輸出沒有 design.yaml，用修正前那批的（只搬頂點，版型一樣）
+        design = sdir.parents[1].with_name(sdir.parents[1].name[:-len("_fix")]) / g / s / "design.yaml"
     if g in detail_trim.DETAILS:
         detail_trim.main(g, str(mesh), str(chat), str(tmp), str(design))
         maps = ("detail_color.png", "detail_normal.png")
     else:
         seam_trim.main(str(mesh), str(chat), str(tmp), 2048, str(design))
         maps = ("seam_color.png", "seam_normal.png")
+        # seam_trim 畫的是灰階明暗 → 乘上布的顏色（2026-12-23；之前沒乘，z06M 白 T 會變成灰的）。detail_trim 自己會上色
+        from PIL import Image
+        gray = np.asarray(Image.open(tmp / maps[0])).astype(float)[..., :1] / 255 / seam_trim.GRAY[0]
+        rgb = np.array([int(STYLE[g][1][i:i + 2], 16) / 255 for i in (1, 3, 5)])
+        Image.fromarray((np.clip(gray * rgb, 0, 1) * 255).round().astype(np.uint8)).save(tmp / maps[0])
     shutil.copy(tmp / maps[0], dst / f"{folder}_color.png")
     shutil.copy(tmp / maps[1], dst / f"{folder}_normal.png")
     ft = np.asarray(ft).copy()
@@ -230,6 +237,11 @@ def main(vto=None, only=None, suffix="", textures=False, batch=None, betas=None,
             shutil.copytree(src, dst)
         gpath = vto / "Complete_System" / "garments.json"
         garments = json.loads(gpath.read_text(encoding="utf-8"))
+        if any("wear" in g for g in garments):
+            # 2026-12-17 趙丞章把清單改成一款一筆、尺碼放在 wear；這裡寫的是舊格式，寫進去會弄亂 → 只複製網格，新代號要自己加
+            have = {c for g in garments for c in (g["code"], *(g.get("wear") or {}).values())}
+            print(f"複製 {len(entries)} 件到 {neutral}；試穿清單沒動，還沒列進去的：{[e['code'] for e in entries if e['code'] not in have]}", flush=True)
+            return
         new = {e["code"]: e for e in entries}  # 同代號的原地換掉（順序不變），新代號加在最後
         garments = [new.pop(g["code"], g) for g in garments] + list(new.values())
         gpath.write_text(json.dumps(garments, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

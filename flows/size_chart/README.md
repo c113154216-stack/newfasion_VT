@@ -35,6 +35,7 @@
 | `spec_flatlay.py` | 各尺碼攤平成 2D 疊在一起，像商品平拍照 | `平放_<S-M-L>.png` |
 | `spec_batch.py` | 整批：7 件網路衣服、每個尺碼打版＋縫合＋量 3D | `_batch/<代號>/<尺碼>/`（`.obj`、`量測.json`） |
 | `spec_measure.py` | 3D 量測點（肩點、肩頸點）和精確布面距離，`spec_batch.py` 用 | — |
+| `spec_batch_textures.py` | 替已經匯出的衣服補縫線貼圖（網格、試穿清單不動）；縫合資料夾被蓋掉時先重縫，再用 `experiments/remap_boxmesh.py` 對回原本的頂點編號 | — |
 | `scaffold_body.py` | 縫衣服用的架子身體：瘦軀幹＋β=0 肩膀手臂（`--betas … --scaffold`） | — |
 | `spec_fix.py` | 縫好的衣服直接改網格，把尺寸表欄位補到 ±0（三角形不動，只搬點） | `<批次>_fix/<代號>/<尺碼>/`（格式同 `spec_batch`，可直接匯出） |
 | `experiments/z03_drop_grade.py` | z03（尺寸表沒肩寬）補估計肩寬「肩幅＝身幅」，落肩＋放碼重縫 | `_batch_grade/z03/` |
