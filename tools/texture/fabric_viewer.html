@@ -1,0 +1,60 @@
+<!doctype html><html lang="zh-Hant"><meta charset="utf-8"><title>布料樣本</title>
+<!-- 同一件衣服換不同布料並排看。從 newfashion_VT 根目錄開伺服器：python -m http.server 8766
+     /tools/texture/fabric_viewer.html?base=output/布料樣本&g=z06Mgr_white_longsleeve_tee&f=jersey,shirt,chiffon,satin
+     <base>/<g>/ 放 OBJ 和 _uv.json，<base>/<布料>/ 放 fabric.py 的輸出 -->
+<style>body{margin:0;background:#e9e7e3;font:15px "Microsoft JhengHei",sans-serif;overflow:hidden}canvas{position:fixed;inset:0}
+.t{position:fixed;white-space:nowrap;font-size:20px;font-weight:700;color:#222;pointer-events:none}.t small{font-weight:400;font-size:13px;color:#555;margin-left:8px}
+#b{position:fixed;right:12px;bottom:12px;display:flex;gap:6px}button{font:inherit;padding:6px 12px;border:1px solid #999;background:#fff;border-radius:6px;cursor:pointer}</style>
+<div id="b"><button data-v="far">整件</button><button data-v="near">近看</button><button data-v="spin">轉動</button></div>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"}}</script>
+<script type="module">
+import * as THREE from "three";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+const q = new URLSearchParams(location.search), base = "/" + (q.get("base") || "output/布料樣本"), G = q.get("g") || "z06Mgr_white_longsleeve_tee";
+const F = (q.get("f") || "jersey,shirt,chiffon,satin").split(",");
+const R = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true }); document.body.prepend(R.domElement);
+R.setPixelRatio(Math.max(2, devicePixelRatio))   /* 針目很細，畫密一點再縮小，遠看才不會出現假格紋 */; R.setScissorTest(true);
+const env = new THREE.PMREMGenerator(R).fromScene(new RoomEnvironment(), 0.03).texture;
+async function load(dir, g) {
+const pos = [], fc = [];
+for (const l of (await (await fetch(`${base}/${dir}/${g}.obj`)).text()).split("\n")) {
+  const p = l.trim().split(/\s+/);
+  if (p[0] === "v") pos.push(+p[1], +p[2], +p[3]); else if (p[0] === "f") fc.push(p.slice(1, 4).map((t) => parseInt(t) - 1));
+}
+const uv = await (await fetch(`${base}/${dir}/${g}_uv.json`)).json();
+const s = new THREE.BufferGeometry(); s.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3)); s.setIndex(fc.flat()); s.computeVertexNormals();
+const N = s.attributes.normal.array, P2 = [], N2 = [], U = [];
+fc.forEach((t, k) => t.forEach((i, c) => { P2.push(...pos.slice(3 * i, 3 * i + 3)); N2.push(N[3 * i], N[3 * i + 1], N[3 * i + 2]); U.push(...uv.vt[uv.ft[k][c]]); }));
+const geo = new THREE.BufferGeometry(); geo.setAttribute("position", new THREE.Float32BufferAttribute(P2, 3)); geo.setAttribute("normal", new THREE.Float32BufferAttribute(N2, 3)); geo.setAttribute("uv", new THREE.Float32BufferAttribute(U, 2));
+geo.computeBoundingBox(); return { geo, uv };
+}
+const SET = q.get("set");   // set=1：f 列的是衣服，每件用自己的網格
+const M = await Promise.all((SET ? F : [G]).map((g) => load(g, g)));
+const bb = M[0].geo.boundingBox, mid = bb.getCenter(new THREE.Vector3());
+const L = new THREE.TextureLoader(), an = R.capabilities.getMaxAnisotropy();
+const views = await Promise.all(F.map(async (f, i) => {
+  const { geo, uv } = M[SET ? i : 0];
+  const info = await (await fetch(`${base}/${f}/fabric.json`)).json(), m = { ...info.material };
+  const map = await L.loadAsync(`${base}/${f}/${uv.color}`), nm = await L.loadAsync(`${base}/${f}/${uv.normal}`);
+  map.colorSpace = THREE.SRGBColorSpace; map.anisotropy = nm.anisotropy = an;
+  const op = m.opacity ?? 1, tint = new THREE.Color(info["布的顏色"]);
+  const mk = (side) => new THREE.MeshPhysicalMaterial({ map, normalMap: nm, normalScale: new THREE.Vector2(1.6, 1.6), ...m, sheenColor: tint, side, transparent: op < 1 });
+  const sc = new THREE.Scene(); sc.background = new THREE.Color("#e9e7e3"); sc.environment = env; sc.environmentIntensity = 0.4;
+  const k = new THREE.DirectionalLight("#fff", 1.35); k.position.set(1.5, 2, 2.5); const r = new THREE.DirectionalLight("#fff", 0.8); r.position.set(-1.5, 1.5, -2.5); sc.add(k, r);
+  if (op < 1) { const a = new THREE.Mesh(geo, mk(THREE.BackSide)), b = new THREE.Mesh(geo, mk(THREE.FrontSide)); a.renderOrder = 1; b.renderOrder = 2; sc.add(a, b); }
+  else sc.add(new THREE.Mesh(geo, mk(THREE.DoubleSide)));
+  const el = document.createElement("div"); el.className = "t"; el.innerHTML = `${SET ? f.split("_")[0].replace("gr", "") + " " : ""}${info["布料"]}<small>${SET ? info["布的顏色"] + (op < 1 ? "・" : "") : "粗糙度 " + m.roughness}${op < 1 ? (SET ? "" : "・") + "透光 " + Math.round((1 - op) * 100) + "%" : ""}</small>`; document.body.append(el);
+  return { sc, el };
+}));
+const cam = new THREE.PerspectiveCamera(26, 1, 0.01, 20), C = new OrbitControls(cam, document.body);
+function look(v) { C.autoRotate = v === "spin"; if (v === "near") { C.target.set(0.03, mid.y + 0.12, bb.max.z); cam.position.set(0.18, mid.y + 0.16, bb.max.z + 0.5); } else if (v === "far") { C.target.copy(mid); cam.position.set(0.9, mid.y + 0.25, 2.6); } }
+document.querySelectorAll("button").forEach((b) => (b.onclick = () => look(b.dataset.v))); look(q.get("v") || "far");
+function draw() {
+  const W = innerWidth, H = innerHeight, n = views.length, nc = n > 3 ? Math.ceil(n / 2) : n, nr = Math.ceil(n / nc), w = W / nc, h = H / nr;
+  if (R.domElement.clientWidth !== W || R.domElement.clientHeight !== H) R.setSize(W, H);
+  C.update(); cam.aspect = w / h; cam.updateProjectionMatrix();
+  views.forEach((v, i) => { const x = (i % nc) * w, y = Math.floor(i / nc) * h; R.setViewport(x, H - y - h, w, h); R.setScissor(x, H - y - h, w, h); R.render(v.sc, cam); v.el.style.left = x + 14 + "px"; v.el.style.top = y + 10 + "px"; });
+}
+R.setAnimationLoop(draw); window.look = look; window.ready = true;
+</script></html>

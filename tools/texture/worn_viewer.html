@@ -1,0 +1,59 @@
+<!doctype html><html lang="zh-Hant"><meta charset="utf-8"><title>穿在人身上</title>
+<!-- 引擎穿好的衣服＋布料貼圖。從 newfashion_VT 根目錄開伺服器 8766：/tools/texture/worn_viewer.html?base=output/自動布料&f=資料夾1,資料夾2 -->
+<style>body{margin:0;background:#e9e7e3;font:15px "Microsoft JhengHei",sans-serif;overflow:hidden}canvas{position:fixed;inset:0}
+.t{position:fixed;white-space:nowrap;font-size:18px;font-weight:700;color:#222;pointer-events:none}.t small{font-weight:400;font-size:13px;color:#555;margin-left:6px}
+#b{position:fixed;right:12px;bottom:12px;display:flex;gap:6px;z-index:2}button{font:inherit;padding:6px 12px;border:1px solid #999;background:#fff;border-radius:6px;cursor:pointer}</style>
+<div id="b"><button data-v="front">正面</button><button data-v="back">背面</button><button data-v="near">近看</button><button data-v="play">播放動作</button></div>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"}}</script>
+<script type="module">
+import * as THREE from "three";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+const q = new URLSearchParams(location.search), base = "/" + (q.get("base") || "output/自動布料"), F = q.get("f").split(",");
+const R = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true }); document.body.prepend(R.domElement);
+R.setPixelRatio(Math.max(2, devicePixelRatio)); R.setScissorTest(true); R.shadowMap.enabled = true; R.shadowMap.type = THREE.PCFSoftShadowMap;
+const env = new THREE.PMREMGenerator(R).fromScene(new RoomEnvironment(), 0.03).texture, L = new THREE.TextureLoader(), an = R.capabilities.getMaxAnisotropy();
+const J = async (u) => (await fetch(u)).json();
+const views = await Promise.all(F.map(async (g) => {
+  const d = `${base}/${g}/`, [w, uv, info] = await Promise.all([J(d + "worn.json"), J(`${d}${g}_uv.json`), J(d + "fabric.json")]);
+  const D = new Float32Array(await (await fetch(d + "worn.bin")).arrayBuffer()), st = 3 * (w.nv + w.nb);
+  const fc = (await (await fetch(`${d}${g}.obj`)).text()).split("\n").filter((l) => l.startsWith("f ")).map((l) => l.trim().split(/\s+/).slice(1, 4).map((t) => parseInt(t) - 1));
+  // 縫線兩側 UV 不同：法向在沒拆開的網格上算，再抄到拆開的（docs/需求_試穿頁貼圖.md ①②）
+  const cs = new THREE.BufferGeometry(); cs.setAttribute("position", new THREE.BufferAttribute(new Float32Array(3 * w.nv), 3)); cs.setIndex(fc.flat());
+  const src = fc.flat(), U = new Float32Array(2 * src.length); fc.forEach((t, k) => t.forEach((_, c) => U.set(uv.vt[uv.ft[k][c]], 2 * (3 * k + c))));
+  const cg = new THREE.BufferGeometry(); cg.setAttribute("position", new THREE.BufferAttribute(new Float32Array(3 * src.length), 3)); cg.setAttribute("normal", new THREE.BufferAttribute(new Float32Array(3 * src.length), 3)); cg.setAttribute("uv", new THREE.BufferAttribute(U, 2));
+  const bg = new THREE.BufferGeometry(); bg.setAttribute("position", new THREE.BufferAttribute(new Float32Array(3 * w.nb), 3)); bg.setIndex(w.bf);
+  const set = (t) => { const o = t * st, P = cs.attributes.position; P.array.set(D.subarray(o, o + 3 * w.nv)); P.needsUpdate = true; cs.computeVertexNormals();
+    const N = cs.attributes.normal.array, p = cg.attributes.position, n = cg.attributes.normal;
+    for (let i = 0; i < src.length; i++) for (let k = 0; k < 3; k++) { p.array[3 * i + k] = P.array[3 * src[i] + k]; n.array[3 * i + k] = N[3 * src[i] + k]; }
+    p.needsUpdate = n.needsUpdate = true; const b = bg.attributes.position; b.array.set(D.subarray(o + 3 * w.nv, o + st)); b.needsUpdate = true; bg.computeVertexNormals(); };
+  set(0);
+  const map = await L.loadAsync(d + uv.color), nm = await L.loadAsync(d + uv.normal); map.colorSpace = THREE.SRGBColorSpace; map.anisotropy = nm.anisotropy = an;
+  const sc = new THREE.Scene(); sc.background = new THREE.Color("#e9e7e3"); sc.environment = env; sc.environmentIntensity = 0.4;
+  const k = new THREE.DirectionalLight("#fff", 1.5); k.position.set(1.2, 3, 2.5); k.castShadow = true; k.shadow.mapSize.set(2048, 2048); k.shadow.bias = -0.0006; k.shadow.normalBias = 0.006; k.shadow.radius = 5;
+  Object.assign(k.shadow.camera, { left: -1, right: 1, top: 1.3, bottom: -1.3, near: 0.5, far: 8 }); const r = new THREE.DirectionalLight("#fff", 1.5); r.position.set(-1.5, 1.5, -2.5); sc.add(k, k.target, r);
+  const cl = new THREE.Mesh(cg, new THREE.MeshPhysicalMaterial({ map, normalMap: nm, normalScale: new THREE.Vector2(1.6, 1.6), ...info.material, sheenColor: new THREE.Color(info["布的顏色"]), side: THREE.DoubleSide }));
+  const bo = new THREE.Mesh(bg, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.75 })); for (const m of [cl, bo]) { m.castShadow = m.receiveShadow = true; m.frustumCulled = false; sc.add(m); }
+  bg.computeBoundingBox(); { // 人偶穿長褲、素色內搭（只是上色，不影響模擬）
+    const P = bg.attributes.position.array, cc = new Float32Array(P.length), y1 = bg.boundingBox.max.y, y0 = bg.boundingBox.min.y, xm = (bg.boundingBox.max.x + bg.boundingBox.min.x) / 2;
+    const skin = new THREE.Color("#c8c2b9"), pants = new THREE.Color("#3b3f47"), tee = new THREE.Color("#dcdad5");
+    for (let i = 0; i < w.nb; i++) { const y = y1 - P[3 * i + 1], x = Math.abs(P[3 * i] - xm), h = P[3 * i + 1] - y0; const c = y > 0.68 && h > 0.09 && x < 0.32 ? pants : y > 0.33 && y <= 0.68 && x < 0.17 ? tee : skin; cc.set([c.r, c.g, c.b], 3 * i); }
+    bg.setAttribute("color", new THREE.BufferAttribute(cc, 3)); }
+  const top = bg.boundingBox.max.y, mid = bg.boundingBox.getCenter(new THREE.Vector3()); k.target.position.set(mid.x, top - 0.8, mid.z); k.position.add(k.target.position);
+  const el = document.createElement("div"); el.className = "t"; el.innerHTML = `${g.split("_")[0].replace("gr", "")}<small>${info["布料"]} ${info["布的顏色"]}</small>`; document.body.append(el);
+  return { sc, el, set, n: w.n, c: new THREE.Vector3(mid.x, top - 0.52, mid.z) };
+}));
+const cam = new THREE.PerspectiveCamera(24, 1, 0.05, 30), C = new OrbitControls(cam, document.body), c0 = views[0].c; let play = false, fr = 0, tk = 0;
+function look(v) {
+  if (v === "play") { play = !play; if (!play) { fr = 0; views.forEach((x) => x.set(0)); } return; }
+  C.target.copy(c0); if (v === "near") { C.target.y += 0.12; cam.position.set(c0.x + 0.25, c0.y + 0.2, c0.z + 1.15); } else cam.position.set(c0.x + (v === "back" ? -0.6 : 0.6), c0.y + 0.15, c0.z + (v === "back" ? -1 : 1) * (views.length > 3 ? 3.9 : 3)); }
+document.querySelectorAll("button").forEach((b) => (b.onclick = () => look(b.dataset.v))); look("front");
+R.setAnimationLoop((t) => {
+  if (play && t - tk > 110) { tk = t; fr++; views.forEach((x) => x.set(1 + (fr % (x.n - 1)))); }
+  const W = innerWidth, H = innerHeight, n = views.length, nc = n > 3 ? Math.ceil(n / 2) : n, nr = Math.ceil(n / nc), w = W / nc, h = H / nr;
+  if (R.domElement.clientWidth !== W || R.domElement.clientHeight !== H) R.setSize(W, H);
+  C.update(); cam.aspect = w / h; cam.updateProjectionMatrix();
+  views.forEach((v, i) => { const x = (i % nc) * w, y = Math.floor(i / nc) * h; R.setViewport(x, H - y - h, w, h); R.setScissor(x, H - y - h, w, h); R.render(v.sc, cam); v.el.style.left = x + 10 + "px"; v.el.style.top = y + 8 + "px"; });
+});
+window.look = look; window.ready = true;
+</script></html>
