@@ -11,6 +11,8 @@ r"""布料顏色＋紋路（2026-12-24）：疊在已經匯出的縫線貼圖上
 跑法（newfashion_VT 根目錄）：
     .venv\Scripts\python tools\texture\fabric.py <已匯出的衣服資料夾> <輸出資料夾> --fabric jersey --color #8FA3BF [--mix 0.03]
     .venv\Scripts\python tools\texture\fabric.py <衣服資料夾> <輸出資料夾> --code z03      （顏色、混色從商品照取）
+    .venv\Scripts\python tools\texture\fabric.py <衣服資料夾> <輸出資料夾> --fabric jersey --colorway <照片名>_colorway.json
+        （撞色：每個部位各自的顏色，colorway.py 從商品照判斷；2026-12-26）
 輸出：<資料夾名>_color.png、_normal.png（檔名跟原本一樣，可以直接換）、fabric.json（顏色、混色、材質參數）
 看效果：tools/texture/fabric_viewer.html
 """
@@ -81,7 +83,8 @@ def pattern(kind, a, b):
     return np.where(over, np.sin(np.pi * (a % 1)), np.sin(np.pi * (b % 1)))
 
 
-def run(folder, out, fabric, base, mix=None, size=4096, **change):
+def run(folder, out, fabric, base, mix=None, size=4096, colorway=None, **change):
+    """colorway：colorway.py 的 _colorway.json（2026-12-26 撞色）：每個部位用自己的顏色，base 不用（給 None 也可以）。"""
     folder, out, cfg = Path(folder), Path(out), {**FABRICS[fabric], **change}
     mix = cfg["mix"] if mix is None else mix
     out.mkdir(parents=True, exist_ok=True)
@@ -158,7 +161,23 @@ def run(folder, out, fabric, base, mix=None, size=4096, **change):
     other = ndimage.binary_dilation((np.ptp(ratio, axis=2) > 0.15) & mask, iterations=2)
     h = h * keep
     shade = 1 + noise + cfg["dark"] * (h - h[mask].mean()) * keep + 5 * ribline
-    col = np.clip(ratio * base * shade[..., None], 0, 1)
+    part_info = None
+    if colorway is not None:
+        import colorway as cw
+        rec = json.loads(Path(colorway).read_text(encoding="utf-8"))
+        pc = cw.part_colors(rec)
+        lab_, part_info = cw.part_image(v, f, vt, ft, size // 2)
+        lab_ = np.asarray(Image.fromarray(lab_.astype(np.uint8) + 1).resize((size, size), Image.NEAREST)).astype(int) - 1
+        base_img = np.zeros((size, size, 3))
+        base_img[...] = pc["body"]
+        for i, p in enumerate(cw.PARTS):
+            base_img[lab_ == i] = pc[p]
+        base_img = ndimage.gaussian_filter(base_img, (0.4, 0.4, 0))     # 色塊交界不要鋸齒
+        part_info = {**part_info, "各部位顏色": {cw.NAMES[p]: "#%02X%02X%02X" % tuple(int(round(t * 255)) for t in pc[p]) for p in cw.PARTS}}
+        base = pc["body"]
+    else:
+        base_img = base
+    col = np.clip(ratio * base_img * shade[..., None], 0, 1)
     if cfg.get("weft"):                # 牛仔：凹下去的地方露出白色橫紗
         w = cfg["weft"] * np.clip(1 - 1.6 * h, 0, 1)[..., None]
         col = col * (1 - w) + np.array([0.86, 0.87, 0.86]) * np.minimum(ratio, 1) * w
@@ -175,6 +194,8 @@ def run(folder, out, fabric, base, mix=None, size=4096, **change):
     info = {"布料": cfg["name"], "material": cfg["mat"], "布的顏色": "#%02X%02X%02X" % tuple(int(round(t * 255)) for t in base), "原本顏色": "#%02X%02X%02X" % tuple(int(round(t * 255)) for t in old_base),
             "混色起伏 %": round(mix * 100, 1), "一像素 mm": round(cm * 10, 2), "一針幾像素": [round(p / cm, 1) for p in cfg["pitch"]],
             "版片數": int(n), "轉向的袖片": len(sleeve)}
+    if part_info:
+        info["撞色"] = part_info
     (out / "fabric.json").write_text(json.dumps(info, ensure_ascii=False, indent=1), encoding="utf-8")
     print(name, json.dumps(info, ensure_ascii=False))
 
@@ -184,10 +205,13 @@ if __name__ == "__main__":
     ap.add_argument("folder"); ap.add_argument("out")
     ap.add_argument("--fabric", choices=FABRICS); ap.add_argument("--color"); ap.add_argument("--mix", type=float)
     ap.add_argument("--code", choices=PHOTO); ap.add_argument("--photo")
+    ap.add_argument("--colorway", help="colorway.py 的 _colorway.json：每個部位各自的顏色（撞色）")
     A = ap.parse_args()
     if A.code:
         c = dict(PHOTO[A.code])
         col_, mix_ = from_photo(A.photo or glob.glob(str(PHOTOS / f"{A.code}_*" / "*_front.jpg"))[0], c.pop("box"))
         run(A.folder, A.out, A.fabric or c["fabric"], col_, mix_, **{k: w for k, w in c.items() if k != "fabric"})
+    elif A.colorway:
+        run(A.folder, A.out, A.fabric, None, A.mix, colorway=A.colorway)
     else:
         run(A.folder, A.out, A.fabric, np.array([int(A.color.lstrip("#")[i:i + 2], 16) / 255 for i in (0, 2, 4)]), A.mix)
