@@ -18,6 +18,7 @@ r"""把 alt_sweep_collar.py 搭出來的領子真的接到衣身上（同一塊�
 執行（newfashion_VT 根目錄）：.venv\Scripts\python tools\polo_collar\alt_attach.py [--full] [--size=M] [alt_sweep_collar 的參數 …]
 輸出 output/polo_collar/alt_attach_<號><tag>[_full].obj（cm，分群組）、.png（細網格 vs 接好的網格，畫出三角形）
 """
+import importlib
 import sys
 from pathlib import Path
 
@@ -28,7 +29,9 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import alt_sweep_collar as m  # noqa: E402
+# --shape=turtle_sweep（高領）｜camp_sweep（古巴領）：換形狀程式，接法一樣（2026-12-28）；沒給＝POLO／襯衫
+SHAPE = next((a.split("=", 1)[1] for a in sys.argv[1:] if a.startswith("--shape=")), "alt_sweep_collar")
+m = importlib.import_module(SHAPE)
 rt = m.rt
 plt.rcParams["font.family"] = ["Microsoft JhengHei", "sans-serif"]
 plt.rcParams["axes.unicode_minus"] = False
@@ -42,8 +45,8 @@ SUF = "" if LOW else "_full"
 CLEAR = 0.15                 # 2026-12-08：翻領底下的衣服頂點至少要在翻領下面這麼深（cm）；
                              #   降點數後翻領三角形大，衣服在肩頸點的折角會從兩個領子頂點中間穿出來（S 0.43 cm，引擎裡看到白點）
 for _a in sys.argv[1:]:
-    if _a.startswith("CLEAR="):
-        CLEAR = float(_a.split("=", 1)[1])
+    if _a.split("=", 1)[0] in ("CLEAR", "MAX_DU", "NS_L", "NF_L"):   # 2026-12-28：欄距、列數也可以從命令列給（古巴領、高領）
+        globals()[_a.split("=", 1)[0]] = (float if _a[0] in "CM" else int)(_a.split("=", 1)[1])
 
 gv0, gf, loop = m.gv, m.gf, m.loop
 NG = len(gv0)
@@ -234,7 +237,8 @@ def fn(Vx, Fx):
     return n / np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-12)
 
 
-if CLEAR > 0:
+HAS_FALL = bool((frow >= NS_E + NR_E).any())   # 半高領、立高領只有一層，沒有翻領
+if CLEAR > 0 and HAS_FALL:
     V, n_poke, pushed = clear_fall(V)
     CV = V[collar_off:collar_off + len(CV)]
     print(f"翻領讓開衣服：一開始 {n_poke} 個衣服頂點離翻領底面不到 {CLEAR} cm，翻領點往外推最多 {pushed.max():.2f} cm（{(pushed > 0).sum()} 個點）")
@@ -284,10 +288,12 @@ inbody = (((V - cc) * m.bn[fi]).sum(1) < 0).sum()
 dev = np.sqrt(igl.point_mesh_squared_distance(m.collar_V, CV, CF.astype(np.int64))[0])
 # 翻領的三角形有沒有切進衣服（只看三角形中心：點離衣服 0.15 cm，三角形大了中間可能陷進去）
 fallc = CV[CF[frow >= NS_E + NR_E]].mean(1)
-_, fi2, c2 = igl.point_mesh_squared_distance(fallc, gv, gf)
-h2 = ((fallc - c2) * m.gn[fi2]).sum(1)
-t2 = np.linalg.norm((fallc - c2) - h2[:, None] * m.gn[fi2], axis=1)
-fall_under = ((h2 < 0) & (t2 < 0.3)).sum()
+fall_under = 0
+if HAS_FALL:
+    _, fi2, c2 = igl.point_mesh_squared_distance(fallc, gv, gf)
+    h2 = ((fallc - c2) * m.gn[fi2]).sum(1)
+    t2 = np.linalg.norm((fallc - c2) - h2[:, None] * m.gn[fi2], axis=1)
+    fall_under = ((h2 < 0) & (t2 < 0.3)).sum()
 n_deco = sum(len(v) for v, _ in (m.placket, m.stitch, m.buttons, m.holes))
 print(f"衣服領口 {len(loop)} 點：{inside.sum()} 點合到領子縫線上（其餘 {(~inside).sum()} 點在門襟上方，照原樣）")
 print(f"衣服頂點移動：最多 {moved.max():.2f} cm、移超過 0.1 cm 的 {(moved > 0.1).sum()} 點")
@@ -302,6 +308,8 @@ if n_fan:
     print(f"拆成扇子的三角形：{len(drop)} 個 → {n_fan} 個；扇子三角形最小角 {fan_ang.min():.1f}°（中位數 {np.median(fan_ang):.1f}°）")
 else:
     print("拆成扇子的三角形：0 個（每個衣服領口點剛好一欄）")
+_k = int(np.argmin(col_ang))
+print(f"  最細的三角形在 {V[CFg[_k]].mean(0).round(1)}（{'領座' if frow[_k] < NS_E else '翻折' if frow[_k] < NS_E + NR_E else '翻領'}）")
 print(f"領子三角形最小角：最小 {col_ang.min():.1f}°、中位數 {np.median(col_ang):.1f}°、小於 5° 的 {(col_ang < 5).sum()} 個")
 print(f"跟細網格的形狀差：中位數 {np.median(dev):.3f} cm、最多 {dev.max():.2f} cm")
 print(f"衣服三角形翻面：{flip} 個；頂點在身體裡：{inbody} 個；翻領三角形中心陷進衣服：{fall_under} / {len(fallc)}")
@@ -326,6 +334,8 @@ with open(OUTP, "w", encoding="utf-8") as fh:
         fh.writelines(f"f {a+o+1} {b+o+1} {c+o+1}{NL}" for a, b, c in f)
         o += len(v)
 print("網格：", OUTP)
+# 領座（內層）的頂點：匯出給引擎時高領、古巴領要把它們固定（export_polo_engine.py）
+OUTP.with_name(OUTP.stem + "_stand.json").write_text(str(sorted({int(v) for v in CFg[frow < NS_E].ravel()})), encoding="utf-8")
 
 
 # ---- 圖 ----

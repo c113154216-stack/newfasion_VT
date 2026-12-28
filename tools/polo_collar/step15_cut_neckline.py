@@ -41,6 +41,7 @@ CODE, SIZE = "z04", "M"
 SRC, DST = "_batch", "_polo_cut"
 CF_ABOVE_ARG = WIDEN_ARG = None
 NO_CUT = False
+V_Y = None
 for _a in sys.argv[1:]:   # 例：--src=_polo_base/u0.0 --dst=_polo_cut（POLO 用的衣身可以換成領口改窄重縫的那件）
     if _a.startswith("--src="):
         SRC = _a.split("=", 1)[1]
@@ -54,8 +55,11 @@ for _a in sys.argv[1:]:   # 例：--src=_polo_base/u0.0 --dst=_polo_cut（POLO �
         CODE = _a.split("=", 1)[1]
     elif _a.startswith("--size="):     # 例：--size=S（預設 M）
         SIZE = _a.split("=", 1)[1]
+    elif _a.startswith("--v="):        # 2026-12-28：古巴領：前面剪成 V 口，數字＝V 尖的高度（cm，例 136.5＝鎖骨中間往下 6 公分）
+        V_Y = float(_a.split("=", 1)[1])
     elif _a.startswith("--widen="):
         WIDEN_ARG = float(_a.split("=", 1)[1])
+FIT_CF = "--fit-cf" in sys.argv
 CF_BELOW_NOTCH = -2.0  # 前中心比鎖骨中間低多少（cm）；負的＝比較高。綠色 POLO 照片：兩個領座在第一顆扣子上方碰在一起，比鎖骨中間高一點
 SNAP = 0.2             # 離線不到這麼近的頂點直接當成在線上（避免切出很細的三角形）
 BODY_F = None
@@ -182,7 +186,12 @@ def main():
     x_snp = float(np.mean(np.abs(x[snp, 0] - cfx)))
     y_snp = float(np.mean(x[snp, 1]))
     z_snp = float(np.mean(x[snp, 2]))
-    y_cf = notch_y - CF_BELOW_NOTCH
+    y_cf = notch_y - CF_BELOW_NOTCH if V_Y is None else V_Y
+    if FIT_CF:   # 高領：裁線最低點就放在前中心縫線上最接近的頂點（不然那點比兩旁高 0.7 cm，筒子前面會翹一個尖）
+        cid = next(f"stitch_{i}" for i, p, q in stitch_pairs(stitches) if {p, q} == {"left_ftorso", "right_ftorso"})
+        used_ = np.unique(f)
+        sm_ = np.array([v for v in used_ if cid in seg[v].split(",")])
+        y_cf = float(x[sm_[np.argmin(np.abs(x[sm_, 1] - y_cf))], 1])
     H = y_snp - y_cf
     # 原本前領口的高度（照 x 內插），新的線＝min(原本, 橢圓)
     fr = loop[x[loop, 2] > z_snp]
@@ -190,6 +199,10 @@ def main():
     fx_, fy_ = x[fr[order], 0], x[fr[order], 1]
 
     def y_new(px):
+        if V_Y is not None:   # V 口：照 MUJI 開領襯衫穿著照量的翻折線（V 尖往上 2.9／5.1／7.6／10.3 cm 處，離中心 2.1／3.7／5.3／5.9 cm）
+            u = np.abs(px - cfx) / 6.0
+            orig = np.interp(px, fx_, fy_)
+            return np.minimum(orig, V_Y + (y_snp + 0.5 - V_Y) * u ** 1.5), orig
         # 拋物線：前中心最低、到 WIDEN×頸側點的地方回到頸側點高度；接近兩側時是斜的（橢圓在兩側會變垂直、接回原本領口時有折角）
         u = np.clip((px - cfx) / (WIDEN * x_snp), -1, 1)
         par = y_snp - H * (1 - np.abs(u) ** SHAPE_P)

@@ -83,7 +83,84 @@ def pattern(kind, a, b):
     return np.where(over, np.sin(np.pi * (a % 1)), np.sin(np.pi * (b % 1)))
 
 
-def run(folder, out, fabric, base, mix=None, size=4096, colorway=None, **change):
+def lay_tile(tile, side_cm, v, f, px, ft, ids, isl, sleeve, cm, size):
+    """條紋、格紋：把一塊能重複的布（邊長 side_cm 公分）鋪滿每片版片。
+    每片用自己在 3D 的位置決定從哪裡開始鋪（身體看 x、y，袖子轉 90°），前後片的橫條才會在側縫接上、左右前片在門襟接上。"""
+    yy, xx = np.mgrid[0:size, 0:size].astype(np.float32)
+    T = np.asarray(tile, dtype=np.float32) / 255
+    n, out = len(T), np.zeros((size, size, 3), np.float32)
+    c2, c3, K = px[ft].mean(1) * cm, v[f].mean(1), [int(k) for k in np.unique(ids[ids > 0])]
+    ax, sg, of = {}, {}, {}
+    for k in K:
+        s, arm_ = ids == k, k in sleeve
+        ax[k] = (1, 0) if arm_ else (0, 1)              # 布的橫向、直向各是 UV 的哪一軸（袖子橫躺在 UV 裡）
+        for q, a3 in enumerate((1, 0) if arm_ else (0, 1)):
+            g = 1.0 if np.polyfit(c2[s, ax[k][q]], c3[s, a3], 1)[0] >= 0 else -1.0
+            sg[k, q], of[k, q] = g, float(np.median(c3[s, a3] - g * c2[s, ax[k][q]]))
+    # 相鄰版片沿著縫線互相對齊：縫在一起的點，兩邊的花紋座標要一樣（差超過 4 cm 的是方向不同的縫線，例如肩線，不管）
+    at = {}
+    for t_ in range(len(f)):
+        for c in range(3):
+            if ids[t_] > 0:
+                at.setdefault(int(f[t_, c]), {})[int(ids[t_])] = px[ft[t_, c]] * cm
+    seam = [(i, j, d[i], d[j]) for d in at.values() for i in d for j in d if i < j and (i in sleeve) == (j in sleeve)]
+    for q in (0, 1):
+        for _ in range(4):
+            A, B = [], []
+            for i, j, pi, pj in seam:
+                e = (sg[i, q] * pi[ax[i][q]] + of[i, q]) - (sg[j, q] * pj[ax[j][q]] + of[j, q])
+                if abs(e) < 4:
+                    r = np.zeros(len(K))
+                    r[K.index(i)], r[K.index(j)] = 1, -1
+                    A.append(r)
+                    B.append(-e)
+            if not A:
+                break
+            x = np.linalg.lstsq(np.vstack([A, 0.05 * np.eye(len(K))]), np.r_[B, np.zeros(len(K))], rcond=None)[0]
+            for k, u in zip(K, x):
+                of[k, q] += float(u)
+    for k in K:
+        m = isl == k
+        co = [sg[k, q] * (xx if ax[k][q] == 0 else yy)[m] * cm + of[k, q] for q in (0, 1)]
+        i, j = (-co[1] / side_cm % 1) * n, (co[0] / side_cm % 1) * n
+        out[m] = np.stack([ndimage.map_coordinates(T[..., q], [i, j], order=1, mode="grid-wrap") for q in range(3)], 1)
+    return out
+
+
+def body_width(v, f, ids, sleeve):
+    """衣身攤平的寬（cm）＝3D 衣身一圈的一半：下襬往上 35%～55% 高的地方，每 2 cm 量一圈（凸包周長），取中位數。"""
+    from scipy.spatial import ConvexHull
+    p = v[np.unique(f[~np.isin(ids, sleeve)])]
+    y0, y1 = p[:, 1].min(), v[np.unique(f[np.isin(ids, sleeve)])][:, 1].max()
+    w = [ConvexHull(p[np.abs(p[:, 1] - y) < 1.5][:, [0, 2]]).area / 2 for y in np.arange(y0 + 0.35 * (y1 - y0), y0 + 0.55 * (y1 - y0), 2)]
+    return float(np.median(w))
+
+
+def center_shift(v, f, px, ft, ids, sleeve, cm, n):
+    """衣身的版型分左右兩片，真的衣服前後中心是一整塊布：照中心線上兩片共用的頂點，把右片的布紋平移到跟左片接得起來。
+    回傳每塊版片（編號 0～n）的平移 cm。"""
+    out = np.zeros((2, n + 1))
+    at = {}
+    for t, u, k in zip(f, ft, ids):
+        if k in sleeve or k == 0:
+            continue
+        for a, b in zip(t, u):
+            if abs(v[a, 0]) < 1.5:
+                at.setdefault(int(a), {})[int(k)] = px[b] * cm
+    pair = {}
+    for d in at.values():
+        if len(d) == 2:
+            (i, p), (j, q) = sorted(d.items())
+            pair.setdefault((i, j), []).append(q - p)
+    done = set()
+    for (i, j), d in sorted(pair.items(), key=lambda t: -len(t[1])):
+        if len(d) >= 8 and i not in done and j not in done and np.std(np.array(d), axis=0).max() < 0.6:
+            out[:, j] = np.median(d, 0)
+            done |= {i, j}
+    return out
+
+
+def run(folder, out, fabric, base, mix=None, size=4096, colorway=None, tile=None, **change):
     """colorway：colorway.py 的 _colorway.json（2026-12-26 撞色）：每個部位用自己的顏色，base 不用（給 None 也可以）。"""
     folder, out, cfg = Path(folder), Path(out), {**FABRICS[fabric], **change}
     mix = cfg["mix"] if mix is None else mix
@@ -115,8 +192,9 @@ def run(folder, out, fabric, base, mix=None, size=4096, colorway=None, **change)
     sleeve = [k for k in range(1, n + 1) if (ids == k).any() and arm[ids == k].mean() > 30]
     turn = np.isin(isl, sleeve)
     yy, xx = np.mgrid[0:size, 0:size] * cm
-    a = np.where(turn, yy, xx) / cfg["pitch"][0]
-    b = np.where(turn, xx, yy) / cfg["pitch"][1]
+    ox, oy = center_shift(v, f, px, ft, ids, sleeve, cm, n)      # 前、後中心左右兩片的針目對齊
+    a = np.where(turn, yy, xx - ox[isl]) / cfg["pitch"][0]
+    b = np.where(turn, xx, yy - oy[isl]) / cfg["pitch"][1]
     h = pattern(cfg["kind"], a, b)
     # 混色：細紗的隨機深淺（針織＝小點，平織＝沿橫紗、直紗的細條），標準差＝照片量到的，不做大塊的斑
     rng = np.random.default_rng(0)
@@ -158,7 +236,7 @@ def run(folder, out, fabric, base, mix=None, size=4096, colorway=None, **change)
     keep = np.clip(1 - 0.75 * ndimage.gaussian_filter(rib.astype(float), 1), 0, 1)
     ribline = np.where(rib, ratio.mean(2) - soft, 0)
     # 扣子這種不是布色的地方保持原樣
-    other = ndimage.binary_dilation((np.ptp(ratio, axis=2) > 0.15) & mask, iterations=2)
+    other = ndimage.binary_dilation(((np.ptp(ratio, axis=2) > 0.15) | (ratio.mean(2) > 1.35)) & mask, iterations=2)
     h = h * keep
     shade = 1 + noise + cfg["dark"] * (h - h[mask].mean()) * keep + 5 * ribline
     part_info = None
@@ -175,6 +253,14 @@ def run(folder, out, fabric, base, mix=None, size=4096, colorway=None, **change)
         base_img = ndimage.gaussian_filter(base_img, (0.4, 0.4, 0))     # 色塊交界不要鋸齒
         part_info = {**part_info, "各部位顏色": {cw.NAMES[p]: "#%02X%02X%02X" % tuple(int(round(t * 255)) for t in pc[p]) for p in cw.PARTS}}
         base = pc["body"]
+    elif tile is not None:                # tile_fabric.py 的 _花紋.json：條紋、格紋（2026-12-27）
+        tj = Path(tile)
+        rec = json.loads(tj.read_text(encoding="utf-8"))
+        side = rec["布塊占衣身寬"] * body_width(v, f, ids, sleeve)
+        im_t = Image.open(tj.with_suffix(".png")).convert("RGB")
+        base_img = lay_tile(im_t, side, v, f, px, ft, ids, isl, sleeve, cm, size)
+        base = np.asarray(im_t).reshape(-1, 3).mean(0) / 255
+        part_info = {"照片": rec["照片"], "衣身寬 cm": round(side / rec["布塊占衣身寬"], 1), "一塊布幾公分": round(side, 1)}
     else:
         base_img = base
     col = np.clip(ratio * base_img * shade[..., None], 0, 1)
@@ -195,7 +281,7 @@ def run(folder, out, fabric, base, mix=None, size=4096, colorway=None, **change)
             "混色起伏 %": round(mix * 100, 1), "一像素 mm": round(cm * 10, 2), "一針幾像素": [round(p / cm, 1) for p in cfg["pitch"]],
             "版片數": int(n), "轉向的袖片": len(sleeve)}
     if part_info:
-        info["撞色"] = part_info
+        info["撞色" if colorway is not None else "花紋"] = part_info
     (out / "fabric.json").write_text(json.dumps(info, ensure_ascii=False, indent=1), encoding="utf-8")
     print(name, json.dumps(info, ensure_ascii=False))
 
@@ -206,6 +292,7 @@ if __name__ == "__main__":
     ap.add_argument("--fabric", choices=FABRICS); ap.add_argument("--color"); ap.add_argument("--mix", type=float)
     ap.add_argument("--code", choices=PHOTO); ap.add_argument("--photo")
     ap.add_argument("--colorway", help="colorway.py 的 _colorway.json：每個部位各自的顏色（撞色）")
+    ap.add_argument("--tile", help="tile_fabric.py 的 _花紋.json：條紋、格紋鋪滿整件")
     A = ap.parse_args()
     if A.code:
         c = dict(PHOTO[A.code])
@@ -213,5 +300,7 @@ if __name__ == "__main__":
         run(A.folder, A.out, A.fabric or c["fabric"], col_, mix_, **{k: w for k, w in c.items() if k != "fabric"})
     elif A.colorway:
         run(A.folder, A.out, A.fabric, None, A.mix, colorway=A.colorway)
+    elif A.tile:
+        run(A.folder, A.out, A.fabric, None, A.mix, tile=A.tile)
     else:
         run(A.folder, A.out, A.fabric, np.array([int(A.color.lstrip("#")[i:i + 2], 16) / 255 for i in (0, 2, 4)]), A.mix)

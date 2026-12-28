@@ -128,6 +128,8 @@ def fix(x, f, seg, lm, table, g, fields):
                 t = (x - x[c]) @ ax
                 sidev = np.sign(x[:, 0]) == np.sign(x[c, 0])
                 tA = t[(g == 0) & sidev].max(); tC = t[cuffs[side]].mean()
+                if tC - tA < 6.0:   # 短袖＋長衣身：下襬在袖子方向上比袖口還遠，分母≈0 會越修越大（2026-12-28 i35 L）→ 只看腋下以上的衣身
+                    tA = t[(g == 0) & sidev & (x[:, 1] > ap)].max()
                 d = table["sleeve"] - m[f"sleeve_{side}"]
                 mv = g == k
                 x[mv] += (d * np.clip((t[mv] - tA) / (tC - tA), 0, None))[:, None] * ax
@@ -165,7 +167,7 @@ def run(batch, garments=None):
     bv = bv * 100
     res_path = out / "結果.json"
     allres = json.loads(res_path.read_text(encoding="utf-8")) if res_path.exists() else {}
-    gdirs = sorted(d for d in src.iterdir() if d.is_dir() and d.name.startswith("z") and (not garments or d.name in garments))
+    gdirs = sorted(d for d in src.iterdir() if d.is_dir() and (d.name in garments if garments else d.name.startswith("z")))
     for gdir in gdirs:
         gname = gdir.name
         for sdir in sorted((d for d in gdir.iterdir() if (d / "量測.json").exists()), key=lambda d: ORDER.index(d.name)):

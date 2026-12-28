@@ -32,6 +32,7 @@ from sew import orient_faces  # noqa: E402
 sys.stdout.reconfigure(encoding="utf-8")
 SRC = ROOT / "output" / "polo_collar"
 OUT = ROOT / "output" / "physics_export" / "polo_alt"
+STAND_PINS = {"i32", "i33", "i34", "i35", "i36", "h09", "c01"}   # 高領、古巴領（2026-12-28）：內層整圈固定
 CUT = ROOT / "output" / "spec_to_pattern" / "_polo_cut" / "z04"
 
 
@@ -83,6 +84,8 @@ def main(vto=None, sizes=("S", "M", "L"), tag="", code0="z04"):
         look, label = "charcoal_knit_polo", "POLO 新領子"
     elif code0 == "z02":
         look, label = "blue_cropped_shirt", "襯衫（新領子）"
+    elif code0 == "c01":
+        look, label = "blue_camp_collar_shirt", "古巴領襯衫"
     else:   # 例 nx_h04_navy_polo → navy_polo
         cg = [d for d in (ROOT / "output" / "chatgarment").glob(f"nx_{code0}_*") if not d.name.endswith("_base")]
         look, label = (cg[0].name.split("_", 2)[2] if cg else "polo"), f"{code0} POLO 新領子"
@@ -140,6 +143,12 @@ def main(vto=None, sizes=("S", "M", "L"), tag="", code0="z04"):
             band = sorted(set(band) | set(top.tolist()))
         else:
             extra = []
+        stand = SRC / f"alt_attach_{name}{'_' + tag if tag else ''}_stand.json"
+        if code0 in STAND_PINS:
+            # 高領的筒子（內層）是羅紋、自己站得住，古巴領的 V 邊和後面領座有襯：引擎的布沒有這種硬度，不固定會整圈塌下來
+            more = {int(remap[v]) for v in json.loads(stand.read_text(encoding="utf-8")) if remap[v] >= 0}
+            extra = sorted(more - set(band))
+            band = sorted(set(band) | more)
         inside = igl.fast_winding_number_for_meshes(bv, bf, xm) > 0.5
         (dst / f"{folder}_pins.json").write_text(json.dumps({
             "units": "m", "up_axis": "+y", "front_axis": "+z",

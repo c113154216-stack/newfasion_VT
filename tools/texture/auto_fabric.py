@@ -31,6 +31,31 @@ SKIN = {"Hair", "Face", "Left-arm", "Right-arm", "Left-leg", "Right-leg", "Pants
 TO_FABRIC = {"毛衣針織": "knit", "T恤布": "jersey", "襯衫布": "shirt", "牛仔布": "denim", "衛衣布": "sweat", "呢料西裝布": "wool", "緞面": "satin"}
 
 
+def flat_mask(rgb, lab, names, schp):
+    """平拍、背景單純的照片：跟背景不一樣的就是衣服（SCHP 遇到條紋、格紋、黑衣服常切破）。不適用回傳 None。"""
+    import cv2
+    person = np.isin(lab, [names.index(n) for n in ("Face", "Hair")]).mean()
+    L = cv2.cvtColor(rgb.astype(np.float32) / 255, cv2.COLOR_RGB2LAB)
+    b = max(3, int(0.02 * min(lab.shape)))
+    edge = np.concatenate([L[:b].reshape(-1, 3), L[-b:].reshape(-1, 3), L[:, :b].reshape(-1, 3), L[:, -b:].reshape(-1, 3)])
+    med = np.median(edge, 0)
+    if person > 0.005 or np.percentile(np.linalg.norm(edge - med, axis=1), 90) > 12:
+        return None
+    near = np.linalg.norm(ndimage.gaussian_filter(L, (1, 1, 0)) - med, axis=2) < 10
+    k, _ = ndimage.label(np.pad(near, 1, constant_values=True))      # 從照片邊緣連得到的背景
+    m = ndimage.binary_opening((k != k[0, 0])[1:-1, 1:-1], iterations=2)
+    k, n = ndimage.label(m)
+    if not n:
+        return None
+    m = k == 1 + int(np.argmax(np.bincount(k.ravel())[1:]))
+    new = m & ~schp
+    y = cv2.cvtColor(rgb, cv2.COLOR_RGB2YCrCb).astype(int)
+    skin = (y[..., 1] >= 138) & (y[..., 1] <= 170) & (y[..., 2] >= 90) & (y[..., 2] <= 125) & (y[..., 0] > 80)
+    if m.mean() > 0.85 or (m & schp).sum() < 0.9 * schp.sum() or (new.sum() > 0.02 * m.size and (skin & new).sum() > 0.4 * new.sum()):
+        return None
+    return m
+
+
 def segment(photos):
     """每張照片的衣服遮罩。"""
     import torch
@@ -47,6 +72,8 @@ def segment(photos):
             m = (lab > 0) & ~np.isin(lab, [i for i, n in enumerate(net.label) if n in SKIN])
         n_, k = ndimage.label(m)
         m = n_ == 1 + int(np.argmax(np.bincount(n_.ravel())[1:])) if k else m
+        f = flat_mask(np.asarray(im), lab, net.label, m)
+        m = m if f is None else f
         out.append(m)
     return out
 
@@ -57,6 +84,7 @@ def color(rgb, mask):
     inner = ndimage.binary_erosion(mask, iterations=max(2, int(0.012 * min(mask.shape))))
     lab = cv2.cvtColor(rgb.astype(np.float32), cv2.COLOR_RGB2LAB)
     p = lab[inner]
+    cv2.setRNGSeed(0)                         # 分群的起點固定，同一張照片每次結果一樣
     q = p * [0.35, 1, 1]                      # 分群時亮度的影響小一點，影子才不會被當成另一種顏色
     _, l, _ = cv2.kmeans(q.astype(np.float32), 4, None, (3, 30, 0.2), 3, cv2.KMEANS_PP_CENTERS)
     l = l.ravel()

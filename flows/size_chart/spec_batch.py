@@ -68,7 +68,16 @@ TEMPLATES = {
     "z05_開襟衫": "bf16_z/z05_olive_knit_cardigan",
     "z06_長袖T": "bf16_z/z06_white_longsleeve_tee",
     "z07_U領長袖T": "bf16_z/z07_navy_squareneck_longsleeve_tee",
+    # 2026-12-28：高領、古巴領（領子由 tools/polo_collar 做，衣身照尺寸表縫；c01 沒有自己的推論，借 z02 襯衫的款式）
+    "i36_翻折高領": "bf16_i/i36_red_turtleneck_sweater",
+    "i32_翻折高領": "bf16_i/i32_green_turtleneck_sweater",
+    "i34_立高領": "bf16_i/i34_navy_turtleneck_sweater",
+    "h09_捲邊高領": "bf16_h/h09_navy_turtleneck_sweater",
+    "i33_半高領長袖T": "bf16_i/i33_navy_mock_neck_tee",
+    "i35_半高領短袖T": "bf16_i/i35_olive_mock_neck_tee",
+    "c01_古巴領襯衫": "bf16_z/z02_blue_cropped_shirt",
 }
+DEFAULT = [g for g in TEMPLATES if g.startswith("z")]   # 沒指定衣服時跑的（網頁總表也只列這幾件）
 RUFFLE_DROP = 1.0  # 落肩款袖山不吃縫（衣身肩線直接延伸到手臂上，平接）
 RUFFLE_REGULAR = 1.05  # 一般肩袖山比袖籠長 5%（真的 T 恤約 0～7%）
 RESEW_BEND = 3.0  # 攤平尖角後再縫一次用的彎曲剛度（第一次縫是 SEW["bend"]＝1）
@@ -163,6 +172,11 @@ HEM_RIB = {
     # 2026-12-16 照商品照補（高度是目測，商品頁沒寫）：z03 繭型針織下襬收、z04 針織 POLO 寬羅紋
     "z03_針織衫": {"height_cm": 8.0, "ratio": 0.85},
     "z04_POLO": {"height_cm": 7.0, "ratio": 0.9},
+    # 2026-12-28 照商品照目測
+    "i36_翻折高領": {"height_cm": 6.0, "ratio": 0.92},
+    "i32_翻折高領": {"height_cm": 5.0, "ratio": 0.92},
+    "i34_立高領": {"height_cm": 15.0, "ratio": 0.97},
+    "h09_捲邊高領": {"height_cm": 5.0, "ratio": 0.92},
 }
 # 袖口（2026-12-16，照商品照）：AI 給的袖口都是 CuffBand 約 5 cm、袖子收 1.7 倍，和照片不一定一樣。
 # len_cm＝羅紋高度（cm，None＝沒有袖口布、直接收邊）、ruffle＝袖子末端一圈 ÷ 袖口一圈（越大縮口越明顯，1＝不收）、
@@ -174,6 +188,13 @@ CUFF = {
     "z04_POLO": {"len_cm": 7.0, "ruffle": 1.6},
     "z05_開襟衫": {"len_cm": 3.0, "ruffle": 1.1, "end_width": 0.55},   # 窄袖、窄羅紋、幾乎不收
     "z07_U領長袖T": {"len_cm": None, "end_width": 0.5},                # 合身窄袖、袖口直接收邊（AI 多給了縮口袖口布）
+    "i36_翻折高領": {"len_cm": 7.0, "ruffle": 1.35, "end_width": 0.75},
+    "i32_翻折高領": {"len_cm": 6.0, "ruffle": 1.3, "end_width": 0.75},
+    "i34_立高領": {"len_cm": 14.0, "ruffle": 1.1, "end_width": 0.8},
+    "h09_捲邊高領": {"len_cm": 6.0, "ruffle": 1.4, "end_width": 0.75},
+    "i33_半高領長袖T": {"len_cm": 5.0, "ruffle": 1.15, "end_width": 0.65},
+    "i35_半高領短袖T": {"len_cm": None, "end_width": 0.9},
+    "c01_古巴領襯衫": {"len_cm": None, "end_width": 0.9},               # 短袖、袖口直接收邊
 }
 
 
@@ -542,7 +563,7 @@ def remeasure():
 def summary():
     """把每件、每個尺碼的量測合成一份（網頁用），附網格。"""
     items = []
-    for gid in TEMPLATES:
+    for gid in DEFAULT:
         info = json.loads((DATA / gid / "尺寸.json").read_text(encoding="utf-8"))
         for size in info["sizes"]:
             d = OUT / code(gid) / size
@@ -644,7 +665,7 @@ def main(*args):
         body_obj, body_yaml, _ = prepare_betas_body(str(Path(opt["--betas"]).resolve()), scaffold=scaffold, rods=rods)
     else:
         body_obj, body_yaml, _ = prepare_smplx_body("neutral")
-    for gid in (args or TEMPLATES):
+    for gid in (args or DEFAULT):
         run(gid, body_obj, body_yaml, drop=opt.get("--drop"), sizes=sizes, grade=grade)
 
 

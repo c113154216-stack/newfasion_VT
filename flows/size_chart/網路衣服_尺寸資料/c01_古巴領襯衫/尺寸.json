@@ -1,0 +1,60 @@
+{
+ "id": "c01_古巴領襯衫",
+ "name": "Men's Seersucker Open Collar Short Sleeve Shirt",
+ "brand": "MUJI",
+ "type": "古巴領短袖襯衫",
+ "url": "https://www.muji.us/collections/apparel/products/mens-seersucker-open-collar-short-sleeve-shirt-acc4023s",
+ "cols": [
+  "身幅",
+  "肩幅",
+  "着丈",
+  "そで丈",
+  "すそ周り"
+ ],
+ "sizes": {
+  "XS": [
+   58.0,
+   51,
+   71,
+   23.5,
+   114
+  ],
+  "S": [
+   60.5,
+   52.5,
+   73,
+   24.3,
+   119
+  ],
+  "M": [
+   63.0,
+   54,
+   75,
+   25,
+   124
+  ],
+  "L": [
+   67.0,
+   57,
+   75,
+   25,
+   132
+  ],
+  "XL": [
+   71.0,
+   60,
+   79,
+   25,
+   140
+  ],
+  "XXL": [
+   75.0,
+   63,
+   80,
+   25,
+   148
+  ]
+ },
+ "尺寸說明": "商品頁尺寸表（cm，2026-12-28 查）；胸寬＝胸圍÷2",
+ "完整度": "完整"
+}

@@ -189,6 +189,8 @@ def main(mesh, folder, out, size=2048, design=None, extra=None, prefix="seam"):
     # 2. 車縫：衣身那側（袖籠、肩線、領／帽接縫），袖口接縫畫在袖子那側
     def stitched_side(e):
         k, p = e[0], e[3]
+        if k not in STITCHED:
+            return False
         if k == "cuff":
             return "sleeve" in p
         if k == "shoulder":
